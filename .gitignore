@@ -1,0 +1,24 @@
+# Local measurements and profiling captures
+/runs/
+/artifacts/
+*.jsonl
+*.nsys-rep
+*.ncu-rep
+*.qdrep
+*.sqlite*
+*.trace.json
+*.log
+
+# Local tooling and generated binaries
+.env
+.env.*
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.pixi/
+build/
+dist/
+*.o
+*.so
+*.mojopkg
