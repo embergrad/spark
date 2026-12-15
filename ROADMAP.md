@@ -9,11 +9,12 @@ success alone does not close a gate.
 | Gate | Evidence and remaining work |
 | --- | --- |
 | Native timing | Verified device timestamps and output correctness for [4,000 Mojo-launched kernels](README.md#gpu-trace-check) with zero drops. |
-| Attribution | Verified operation labels on 4,000 kernels including replay nodes. Training-step IDs, unmatched launch tests and separate CPU enqueue timing remain open. |
+| Attribution | [Automatic labels](examples/auto.md) and explicit step IDs covered 42 kernels in four alternating steps. Extend hooks beyond the five eager operations, test unmatched GPU launches and measure CPU enqueue time separately. |
 | Telemetry | Verified two timestamped samples with `python3 telemetry/sample.py --count 2 --interval 0.5` on an RTX 5060 Ti under WSL. Temperature, clocks, power, VRAM and utilization were present. Unavailable ECC was null. Verify identity on multi-device systems before joining streams. |
 | Fusion | [Fused map](examples/fused.sh) verified 4,096 outputs and one correlated kernel with zero drops on the same GPU. The caller labels square and increment together. Automatic contributor mapping remains open. |
-| Graph replay | Verified 1,000 replays after capture, two distinct nodes per replay and matching eager and graph outputs. Capture-phase tracing and general graphs remain open. |
-| Overhead | Monitor overhead remains unmeasured. The [trace measurements](examples/README.md) are diagnostic only. Measure each mode against a matched control using the protocol below. |
+| Graph replay | Verified 1,000 replays after capture, two distinct nodes per replay and matching eager and graph outputs. The [training trace](native/README.md#inspect-training-steps) also verified stable node IDs on two 11-node replays. Capture-phase tracing and mapping individual nodes back to operations remain open. |
+| Hardware counters | [Nsight Compute probe](counters/README.md) verified six metrics on one warmup GEMM under WSL. Verify other devices and permission failures, select kernels by launch, measure FLOPs and calibrate bandwidth and compute ceilings before roofline analysis. |
+| Overhead | [Ten pairs per mode](overhead/README.md) verified monitor sampling and trace attribution. Both intervals include zero. The monitor interval reaches +6.914%, leaving the sub-1% target open. |
 
 ## Measurement protocol
 

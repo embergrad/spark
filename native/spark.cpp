@@ -13,6 +13,7 @@
 
 namespace {
 constexpr auto custom = CUPTI_EXTERNAL_CORRELATION_KIND_CUSTOM0;
+constexpr auto step_kind = CUPTI_EXTERNAL_CORRELATION_KIND_CUSTOM1;
 constexpr CUpti_ActivityKind kinds[] = {
     CUPTI_ACTIVITY_KIND_EXTERNAL_CORRELATION, CUPTI_ACTIVITY_KIND_DRIVER,
     CUPTI_ACTIVITY_KIND_RUNTIME, CUPTI_ACTIVITY_KIND_CONCURRENT_KERNEL};
@@ -23,13 +24,14 @@ struct Kernel {
 };
 std::mutex lock;
 std::vector<Kernel> kernels;
-std::unordered_map<uint32_t, uint64_t> ids;
+std::unordered_map<uint32_t, uint64_t> ids, steps;
 std::unordered_map<uint64_t, std::string> names;
 std::ofstream out;
 std::atomic<bool> failed{false};
 size_t dropped = 0;
 bool started = false, active = false;
 thread_local unsigned depth = 0;
+thread_local bool in_step = false;
 
 int check(CUptiResult rc, const char* call) {
     if (rc == CUPTI_SUCCESS) return 0;
@@ -59,6 +61,7 @@ void CUPTIAPI collect(CUcontext context, uint32_t stream, uint8_t* buffer,
         if (rc == CUPTI_ERROR_MAX_LIMIT_REACHED || check(rc, "GetNextRecord")) break;
         if (record->kind == CUPTI_ACTIVITY_KIND_EXTERNAL_CORRELATION) {
             auto* e = reinterpret_cast<CUpti_ActivityExternalCorrelation*>(record);
+            if (e->externalKind == step_kind) steps[e->correlationId] = e->externalId;
             if (e->externalKind == custom) ids[e->correlationId] = e->externalId;
         } else if (record->kind == CUPTI_ACTIVITY_KIND_CONCURRENT_KERNEL) {
             auto* k = reinterpret_cast<CUpti_ActivityKernel12*>(record);
@@ -103,6 +106,8 @@ int32_t spark_start() {
             if (!id || *end != '=' || !end[1]) return -1;
             names[id] = end + 1;
         }
+    } else {
+        names = {{1, "matmul_into"}, {2, "relu_"}, {3, "graph_replay"}, {5, "backward"}, {6, "mse"}, {7, "sgd"}};
     }
     if (check(cuptiActivityRegisterCallbacks(allocate, collect), "RegisterCallbacks"))
         return -1;
@@ -113,7 +118,8 @@ int32_t spark_start() {
 }
 
 int32_t spark_push(uint64_t id) {
-    if (!active || !id || check(cuptiActivityPushExternalCorrelationId(custom, id), "Push"))
+    if (!active) return 0;
+    if (!id || check(cuptiActivityPushExternalCorrelationId(custom, id), "Push"))
         return -1;
     ++depth;
     return 0;
@@ -121,14 +127,32 @@ int32_t spark_push(uint64_t id) {
 
 int32_t spark_pop() {
     uint64_t id;
-    if (!active || !depth || check(cuptiActivityPopExternalCorrelationId(custom, &id), "Pop"))
+    if (!active) return 0;
+    if (!depth || check(cuptiActivityPopExternalCorrelationId(custom, &id), "Pop"))
         return -1;
     --depth;
     return 0;
 }
 
+int32_t spark_step_push(uint64_t step) {
+    if (!active || in_step || depth || !step) return -1;
+    if (check(cuptiActivityPushExternalCorrelationId(step_kind, step), "StepPush"))
+        return -1;
+    in_step = true;
+    return 0;
+}
+
+int32_t spark_step_pop() {
+    uint64_t step;
+    if (!active || !in_step || depth) return -1;
+    if (check(cuptiActivityPopExternalCorrelationId(step_kind, &step), "StepPop"))
+        return -1;
+    in_step = false;
+    return 0;
+}
+
 int32_t spark_stop() {
-    if (!active || depth) return -1;
+    if (!active || depth || in_step) return -1;
     active = false;
     check(cuptiActivityFlushAll(0), "FlushAll");
     for (auto k : kinds) check(cuptiActivityDisable(k), "ActivityDisable");
@@ -136,9 +160,11 @@ int32_t spark_stop() {
     std::sort(kernels.begin(), kernels.end(), [](const Kernel& a, const Kernel& b) {
         return a.start < b.start;
     });
-    size_t correlated = 0;
+    size_t correlated = 0, assigned = 0;
     for (const auto& k : kernels) {
         const auto id = ids.count(k.corr) ? ids.at(k.corr) : 0;
+        const auto step = steps.count(k.corr) ? steps.at(k.corr) : 0;
+        assigned += step != 0;
         correlated += id != 0;
         auto label = names.find(id);
         if (!k.start || k.end <= k.start) failed = true;
@@ -146,12 +172,12 @@ int32_t spark_stop() {
             << ",\"start_ns\":" << k.start << ",\"end_ns\":" << k.end
             << ",\"duration_ns\":" << (k.end > k.start ? k.end - k.start : 0)
             << ",\"correlation_id\":" << k.corr << ",\"external_id\":" << id
-            << ",\"operation\":" << (label == names.end() ? "null" : quote(label->second))
+            << ",\"step_id\":" << step << ",\"operation\":" << (label == names.end() ? "null" : quote(label->second))
             << ",\"device\":" << k.device << ",\"stream\":" << k.stream
             << ",\"graph_id\":" << k.graph << ",\"graph_node_id\":" << k.node << "}\n";
     }
     out << "{\"kind\":\"summary\",\"kernels\":" << kernels.size()
-        << ",\"correlated\":" << correlated << ",\"dropped\":" << dropped
+        << ",\"step_kernels\":" << assigned << ",\"correlated\":" << correlated << ",\"dropped\":" << dropped
         << ",\"failed\":" << (failed ? "true" : "false") << "}\n";
     out.close();
     return failed || dropped || !out ? -1 : 0;

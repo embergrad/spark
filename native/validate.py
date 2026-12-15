@@ -42,6 +42,8 @@ def read_trace(path):
                 or event["end_ns"] - event["start_ns"] != event["duration_ns"]
             ):
                 raise ValueError(f"invalid timing on line {i}")
+            if type(event.get("step_id", 0)) is not int or event.get("step_id", 0) < 0:
+                raise ValueError(f"invalid step ID on line {i}")
             kernels.append(event)
     if summary is None:
         raise ValueError("missing final summary")
@@ -54,7 +56,28 @@ def read_trace(path):
         k["external_id"] != 0 for k in kernels
     ):
         raise ValueError("summary counts disagree with kernel records")
+    if any("step_id" in k for k in kernels) or "step_kernels" in summary:
+        if (
+            type(summary.get("step_kernels")) is not int
+            or any("step_id" not in k for k in kernels)
+            or summary["step_kernels"] != sum(k["step_id"] != 0 for k in kernels)
+        ):
+            raise ValueError("step summary disagrees with kernel records")
+        launches = {}
+        for k in kernels:
+            scope = (k["step_id"], k["external_id"])
+            if launches.setdefault(k["correlation_id"], scope) != scope:
+                raise ValueError("one launch spans multiple scopes")
     return kernels, summary
+
+
+def check_steps(kernels, count):
+    by_step = defaultdict(list)
+    for k in kernels:
+        by_step[k.get("step_id", 0)].append(k)
+    if count < 1 or len(by_step) != count or min(by_step) != 1 or max(by_step) != count:
+        raise ValueError("expected every kernel in consecutive steps 1 through N")
+    return by_step
 
 
 def check_ember(kernels, count):
@@ -87,15 +110,65 @@ def check_ember(kernels, count):
         )
 
 
+def check_training(kernels, count):
+    by_step = check_steps(kernels, count)
+    eager = {(1, "matmul_into"), (2, "relu_"), (5, "backward"), (6, "mse"), (7, "sgd")}
+    previous_nodes = None
+    for step, events in by_step.items():
+        labels = {(k["external_id"], k["operation"]) for k in events}
+        if step % 2:
+            if labels != eager:
+                raise ValueError(f"unexpected eager labels at step {step}: {labels}")
+            if any(k["graph_id"] or k["graph_node_id"] for k in events):
+                raise ValueError(f"unexpected graph in eager step {step}")
+        else:
+            if labels != {(3, "graph_replay")}:
+                raise ValueError(f"unexpected replay labels at step {step}")
+            launches = {k["correlation_id"] for k in events}
+            graphs = {k["graph_id"] for k in events}
+            nodes = {k["graph_node_id"] for k in events}
+            if (
+                len(launches) != 1
+                or len(graphs) != 1
+                or 0 in graphs
+                or 0 in nodes
+                or len(nodes) != len(events)
+                or len(nodes) < 2
+            ):
+                raise ValueError(f"expected a single multi-node replay at step {step}")
+            if previous_nodes is not None and previous_nodes != (graphs, nodes):
+                raise ValueError(f"graph nodes changed at step {step}")
+            previous_nodes = graphs, nodes
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("trace", type=Path)
     parser.add_argument("--ember-iterations", type=int)
+    parser.add_argument(
+        "--steps",
+        type=int,
+        help="Require every kernel to belong to one of N consecutive steps",
+    )
+    parser.add_argument(
+        "--training-steps",
+        type=int,
+        help="Check alternating eager and replay steps in auto.mojo",
+    )
     args = parser.parse_args()
     try:
         kernels, summary = read_trace(args.trace)
         if not kernels or summary["dropped"] or summary["failed"]:
             raise ValueError(f"empty or incomplete trace {summary}")
+        if args.training_steps is not None:
+            check_training(kernels, args.training_steps)
+            print(f"Validated {args.training_steps} alternating training steps")
+        if args.steps is not None:
+            by_step = check_steps(kernels, args.steps)
+            if args.ember_iterations is not None:
+                for step in by_step.values():
+                    check_ember(step, 1)
+            print(f"Validated {len(by_step)} steps")
         if args.ember_iterations is not None:
             check_ember(kernels, args.ember_iterations)
         print(

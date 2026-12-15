@@ -2,17 +2,18 @@
 
 Spark is a local profiling experiment for ML training. The goal is to follow
 a slow training step from its metrics through Ember operations to the CUDA
-kernels that ran on the GPU. Spark runs independently of Ember. The example
-adds instrumentation around operations in the caller.
+kernels that ran on the GPU. The basic example
+adds operation labels in the caller. A separate example uses opt-in Ember
+hooks to label kernels automatically within explicit training steps.
 
-This proof of concept has two separate data sources. Device samples give
-context for a run. A short CUPTI trace measures GPU execution. Joining them
-to training steps, the dashboard and automated comparisons are planned in
-the [roadmap](ROADMAP.md).
+Device samples provide context, CUPTI traces measure kernel durations and
+an isolated Nsight Compute probe checks hardware counter access. Joining
+device samples to training steps, the dashboard and automated comparisons
+are planned in the [roadmap](ROADMAP.md).
 
 ## Sample the GPU
 
-With Python 3 and NVIDIA drivers on Linux or WSL, run from the repository root:
+With Python 3 and NVIDIA drivers on Linux or WSL, run the following command from the repository root.
 
 ```sh
 python3 telemetry/sample.py --count 5 --interval 1
@@ -23,7 +24,7 @@ This emits one JSON line per GPU per round. Unsupported metrics appear as
 
 ## Trace Ember operations
 
-Use a CUDA GPU, CUDA toolkit with CUPTI headers and library, a C++17 compiler,
+Use a CUDA GPU, CUDA 13.3 with CUPTI headers and library, a C++17 compiler,
 Mojo on PATH and a compatible [Ember checkout](https://github.com/nico-byte/ember).
 Set `CUDA_HOME` if the toolkit is outside `/usr/local/cuda`.
 
@@ -70,14 +71,40 @@ python3 native/validate.py build/native-stress.jsonl --ember-iterations 1000
 python3 native/report.py build/native-stress.jsonl
 ```
 
+## Trace training steps
+
+With [instrumented Ember sources](examples/auto.md), run the following
+after `native/build.sh`. The caller marks each step. The opt-in Ember hooks
+label selected operations within it.
+
+```sh
+EMBER_ROOT=/path/to/instrumented/ember examples/auto.sh
+python3 native/report.py build/auto.jsonl --step 2
+```
+
+On the same GPU, four alternating eager and replay steps produced 42 kernels
+with both step and operation IDs, zero dropped records and correct values for
+all 256 parameters. Eager steps covered matmul, ReLU, MSE, backward and SGD.
+Graph nodes retain the replay label. See [step validation](native/README.md#inspect-training-steps)
+for the scope of the checks. Run CPU-only validator tests with
+`python3 -m unittest discover -s native`.
+
+## Check hardware counters
+
+After building the basic Ember example, run `python3 counters/probe.py`.
+The [counter probe](counters/README.md) runs Nsight Compute separately on
+one warmup GEMM in control mode. All six requested SM, L2 and DRAM metrics
+were available on the RTX 5060 Ti. Counter permissions and supported metric
+names vary by host. A successful activity trace alone cannot verify them.
+
 ## Operating modes and privacy
 
-- **Monitor** periodically samples the device. Less than 1% overhead is a
-  target requiring paired measurements.
-- **Trace** captures a short window of launches for inspection. The example
-  provides a diagnostic pair, insufficient for an overhead claim.
-- **Profile** is planned for dedicated counter collection with appropriate
-  hardware permissions.
+- **Monitor** periodically samples the device. The [paired measurements](overhead/README.md)
+  leave the less-than-1% overhead target open.
+- **Trace** captures a short window of launches for inspection. The [trace experiment](overhead/README.md)
+  measures the loop, collector setup and flush separately.
+- **Profile** currently probes one kernel. General counter collection and
+  roofline analysis remain open.
 
 Keep captures local in `runs/` or `build/`. GPU UUIDs, timestamps, kernel names,
 operation labels and workload shapes may identify a machine or reveal model
