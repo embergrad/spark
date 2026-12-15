@@ -107,7 +107,9 @@ int32_t spark_start() {
             names[id] = end + 1;
         }
     } else {
-        names = {{1, "matmul_into"}, {2, "relu_"}, {3, "graph_replay"}, {5, "backward"}, {6, "mse"}, {7, "sgd"}};
+        names = {{1, "matmul_into"}, {2, "relu_"}, {3, "graph_replay"}, {5, "backward"}, {6, "mse"}, {7, "sgd"},
+                 {8, "conv2d"}, {9, "conv2d_backward"},
+                 {10, "max_pool2d"}, {11, "max_pool2d_backward"}};
     }
     if (check(cuptiActivityRegisterCallbacks(allocate, collect), "RegisterCallbacks"))
         return -1;

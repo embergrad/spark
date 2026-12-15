@@ -1,0 +1,35 @@
+"""Offline dashboard tests, no browser or GPU needed."""
+
+import tempfile
+import unittest
+from pathlib import Path
+from serve import records, scan
+
+
+class DashboardTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.run = self.root / "one"
+        self.run.mkdir()
+
+    def test_partial_and_malformed(self):
+        p = self.run / "metrics.jsonl"
+        p.write_text('{"kind":"run"}\n{"bad":NaN}\n{"kind":')
+        data = records(p)
+        self.assertEqual(data, {"events": [{"kind": "run"}], "skipped": 1})
+        previous = scan(self.root)
+        with p.open("a") as f:
+            f.write('"end"}\n')
+        self.assertNotEqual(scan(self.root), previous)
+        self.assertEqual(records(p)["events"][-1], {"kind": "end"})
+
+    def test_excludes_checkpoints_and_links(self):
+        (self.run / "last.npz").touch()
+        (self.run / "trace.jsonl").symlink_to(self.run / "last.npz")
+        (self.root / "alias").symlink_to(self.run, target_is_directory=True)
+        self.assertEqual(scan(self.root), {})
+        (self.run / "gpu.jsonl").touch()
+        self.assertEqual(list(scan(self.root)), ["one"])
+        self.assertEqual(list(scan(self.root)["one"]), ["gpu.jsonl"])

@@ -93,3 +93,58 @@ graph launch on even steps and stable node IDs across replay. The observed
 42 kernels comprised 10 on each eager step and 11 on each replay. Graph
 nodes carry the replay label. The collector does not infer operation
 names for individual graph nodes from their order.
+
+## Python CNN training window
+
+Use [Ember ec967d0](https://github.com/nico-byte/ember/commit/ec967d04c4043e637b0f0ce368a2b33bae8634cb)
+for the OI-20 trainer and convolution hooks.
+Prepare its OI-Small shards and activate a Python 3.11+ environment with Ember's
+pinned Mojo and MAX versions plus NumPy. Use a fresh target directory to
+keep the instrumented package separate from the normal install. From Spark:
+
+```sh
+export EMBER_ROOT=/absolute/path/to/ember
+target="$HOME/ember-spark-python"
+run="$PWD/runs/oi-window"
+native/build_python.sh "$target"
+PYTHONPATH="$target" python3 "$EMBER_ROOT/experiments/openimages/train.py" \
+    --batch-size 4 --limit 12 --mode eager --trace-start 2 --trace-steps 2 \
+    --spark-lib "$PWD/native/libspark.so" --run-dir "$run"
+python3 native/validate.py "$run/trace.jsonl" --first-step 2 --steps 2
+python3 native/report.py "$run/trace.jsonl" --step 2
+```
+
+The build copies Ember's Mojo and Python sources, then links the extension
+to the absolute collector path with `EMBER_SPARK=1`. Rebuild in a new target
+after changing source or moving the collector. Only the trainer command
+selects this package. The trainer checks that the linked Spark library and
+the ctypes handle refer to the same collector.
+
+The window keeps global step IDs. In eager mode the innermost active range
+labels each launch, including **conv2d** (8), **conv2d_backward** (9),
+**max_pool2d** (10) and **max_pool2d_backward** (11). The convolution
+gradient range groups input, weight and bias work and may include casts.
+Some launches have a step but no operation label. In graph mode the replay
+range takes precedence, so use eager mode to inspect individual operations.
+
+On the WSL RTX 5060 Ti the tiny eager run recorded 160 kernels, all in
+steps 2 and 3, with zero drops. Of these, 118 carried operation labels and
+42 only had step IDs. Each step included three convolution forward, 16
+convolution backward, three pooling forward and three pooling backward
+kernels. These counts describe the tested shapes and device.
+
+For paired diagnostic runs with telemetry, use a data root containing the
+prepared OI-Small shards. These commands create two new run directories.
+Keep existing runs intact by using fresh destinations.
+
+```sh
+examples/oi_smoke.sh "$target" "$HOME/dev/data/openimages"
+```
+
+Look under the data root in `runs/oi-small-trace-eager` and
+`runs/oi-small-trace-graph`. Each has `metrics.jsonl`, `trace.jsonl` and
+`gpu.jsonl`. Both runs use 12 training and 12 validation examples. The
+graph trace on this device recorded 164 replay kernels with zero drops.
+The requested 50 ms sampling period covers process startup as well as the
+workload. Only one reading landed between the run and end events in each
+test. These diagnostic samples cannot support throughput or power claims.

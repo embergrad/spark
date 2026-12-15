@@ -62,6 +62,13 @@ class TraceTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             check_steps([k, dict(k, step_id=3)], 2)
 
+    def test_window_keeps_global_ids(self):
+        rows = [dict(self.kernel, step_id=i) for i in (2, 3)]
+        self.assertEqual(list(check_steps(rows, 2, first=2)), [2, 3])
+        for first in (0, 1, 3):
+            with self.assertRaises(ValueError):
+                check_steps(rows, 2, first=first)
+
     def test_graph_launch_cannot_cross_steps(self):
         k = dict(self.kernel, graph_id=2, graph_node_id=4, step_id=1)
         summary = dict(self.summary, kernels=2, correlated=2, step_kernels=2)

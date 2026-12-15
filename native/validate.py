@@ -71,12 +71,19 @@ def read_trace(path):
     return kernels, summary
 
 
-def check_steps(kernels, count):
+def check_steps(kernels, count, first=1):
     by_step = defaultdict(list)
     for k in kernels:
         by_step[k.get("step_id", 0)].append(k)
-    if count < 1 or len(by_step) != count or min(by_step) != 1 or max(by_step) != count:
-        raise ValueError("expected every kernel in consecutive steps 1 through N")
+    last = first + count - 1
+    if (
+        first < 1
+        or count < 1
+        or len(by_step) != count
+        or min(by_step) != first
+        or max(by_step) != last
+    ):
+        raise ValueError(f"expected consecutive positive steps {first} through {last}")
     return by_step
 
 
@@ -155,7 +162,12 @@ def main():
         type=int,
         help="Check alternating eager and replay steps in auto.mojo",
     )
+    parser.add_argument(
+        "--first-step", type=int, help="First global step for --steps (default 1)"
+    )
     args = parser.parse_args()
+    if args.first_step is not None and args.steps is None:
+        parser.error("--first-step requires --steps")
     try:
         kernels, summary = read_trace(args.trace)
         if not kernels or summary["dropped"] or summary["failed"]:
@@ -164,7 +176,8 @@ def main():
             check_training(kernels, args.training_steps)
             print(f"Validated {args.training_steps} alternating training steps")
         if args.steps is not None:
-            by_step = check_steps(kernels, args.steps)
+            first = 1 if args.first_step is None else args.first_step
+            by_step = check_steps(kernels, args.steps, first)
             if args.ember_iterations is not None:
                 for step in by_step.values():
                     check_ember(step, 1)

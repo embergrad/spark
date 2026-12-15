@@ -6,10 +6,30 @@ kernels that ran on the GPU. The basic example
 adds operation labels in the caller. A separate example uses opt-in Ember
 hooks to label kernels automatically within explicit training steps.
 
-Device samples provide context, CUPTI traces measure kernel durations and
-an isolated Nsight Compute probe checks hardware counter access. Joining
-device samples to training steps, the dashboard and automated comparisons
-are planned in the [roadmap](ROADMAP.md).
+## Local dashboard
+
+Run `python3 dashboard/serve.py --runs ~/dev/data/openimages/runs`
+and open [Spark on localhost](http://127.0.0.1:8765/). The server binds to
+IPv4 loopback, uses the Python standard library and reads files locally.
+Choose another port with `--port`. Stop a foreground instance with Ctrl+C.
+
+Use one subdirectory per run. Spark discovers `metrics.jsonl`, `gpu.jsonl`
+(or `telemetry.jsonl`) and optional `trace.jsonl`. Place only trusted local
+logs here. A run link uses `?run=folder-name`. The open tab checks for
+changes every three seconds. Pause updates to inspect a point with the
+pointer or focus a chart and use the arrow keys.
+
+- **Training** shows train and validation loss, accuracy, throughput, loading
+  time, class recall and optional OI-20 duration estimates.
+- **GPU** shows the full sample window for one GPU, including any samples
+  outside training. Missing readings leave gaps.
+- **Kernels** groups a short trace by operation, graph node and kernel,
+  with a step selector and unassigned-kernel counts.
+- **Run details** includes dataset identity, resume state and checkpoint costs.
+
+The dashboard reads changed files in full. Keep traces short and keep the
+server local. The [roadmap](ROADMAP.md) pauses the OI-20 experiment for
+review before the full training run.
 
 ## Sample the GPU
 
@@ -88,6 +108,11 @@ all 256 parameters. Eager steps covered matmul, ReLU, MSE, backward and SGD.
 Graph nodes retain the replay label. See [step validation](native/README.md#inspect-training-steps)
 for the scope of the checks. Run CPU-only validator tests with
 `python3 -m unittest discover -s native`.
+
+See [Python CNN tracing](native/README.md#python-cnn-training-window)
+for an isolated build and a 12-example OI-Small smoke test. The eager
+trace distinguishes convolution and pooling forward and backward kernels.
+Graph replays share the replay label.
 
 ## Check hardware counters
 
