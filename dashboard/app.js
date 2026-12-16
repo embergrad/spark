@@ -11,7 +11,9 @@ const title=(label,extra="")=>'<div class="row"><h2>'+label+'</h2>'+extra+'</div
 const options=(id,label,pairs,value)=>'<label>'+label+' <select id="'+id+'">'+pairs.map(([v,n])=>'<option value="'+esc(v)+'" '+(String(v)===String(value)?'selected':'')+'>'+esc(n)+'</option>').join("")+'</select></label>';
 const colors=["#c0f575","#8eb5ff","#ffc779"];
 const tabs=["Training","GPU","Kernels","Run details"];
-let runs=[], selected=new URLSearchParams(location.search).get("run")||"",tab=new URLSearchParams(location.search).get("tab")==="kernels"?2:0,paused=false,busy=false,cache={},charts=[],step="",device="",epoch="",lastView="";
+const tabKeys=["","gpu","kernels","details"];
+const query=()=>new URLSearchParams(tab?{run:selected,tab:tabKeys[tab]}:{run:selected});
+let runs=[], selected=new URLSearchParams(location.search).get("run")||"",tab=Math.max(0,tabKeys.indexOf(new URLSearchParams(location.search).get("tab"))),paused=false,busy=false,cache={},charts=[],step="",device="",epoch="",lastView="";
 const events=name=>cache[name]?.events||[];
 function historyList(){
  const matches=runs.filter(r=>r.id.toLowerCase().includes($("filter").value.toLowerCase()));
@@ -30,7 +32,15 @@ async function refresh(){
   const list=await get("/api/runs");
   const changed=JSON.stringify(list)!==JSON.stringify(runs);
   runs=list;
-  if(!runs.some(r=>r.id===selected)){selected=runs[0]?.id||"";cache={};step=device=epoch=""}
+  if(!selected && runs.length)selected=runs[0].id;
+  if(selected && !runs.some(r=>r.id===selected)){
+   if(changed)historyList();
+   cache={};lastView="";
+   $("heading").textContent=selected;$("tabs").innerHTML="";
+   $("content").innerHTML=empty("Waiting for this run","Leave this page open for live updates or select another run.");
+   $("status").textContent="Waiting · 3s";
+   return;
+  }
   if(changed)historyList();
   const pick=selected, files=runs.find(r=>r.id===pick)?.files||{};
   for(const name of Object.keys(files)){
@@ -40,7 +50,7 @@ async function refresh(){
    cache[name]={...data,version:files[name]};
   }
   for(const file of Object.keys(cache))if(!files[file])delete cache[file];
-  const version=pick+JSON.stringify(files);
+  const version=pick+JSON.stringify(files)+(Date.now()-Date.parse(events("metrics.jsonl").at(-1)?.timestamp)<30000);
   if(lastView!==version){lastView=version;render()}
   $("status").textContent=paused?"Paused":"Live · 3s";
   $("status").className=paused?"":"on";
@@ -49,13 +59,13 @@ async function refresh(){
 }
 $("runs").onclick=e=>{
  const b=e.target.closest("button");if(!b||selected===b.dataset.run)return;
- selected=b.dataset.run;history.replaceState(null,'','?'+new URLSearchParams(tab===2?{run:selected,tab:"kernels"}:{run:selected}));cache={};step=device=epoch="";historyList();lastView="";
+ selected=b.dataset.run;history.replaceState(null,'','?'+query());cache={};step=device=epoch="";historyList();lastView="";
  $("content").textContent="Loading…";$("heading").textContent=selected;
  const load=()=>busy?setTimeout(load,100):refresh();load();
 };
 $("filter").oninput=historyList;
 $("pause").onclick=()=>{paused=!paused;$("pause").textContent=paused?"Resume":"Pause updates";$("status").textContent=paused?"Paused":"Live";$("status").className=paused?"":"on";if(!paused)refresh()};
-$("tabs").onclick=e=>{if(e.target.dataset.tab!==undefined){tab=Number(e.target.dataset.tab);history.replaceState(null,"","?"+new URLSearchParams(tab===2?{run:selected,tab:"kernels"}:{run:selected}));render()}};
+$("tabs").onclick=e=>{if(e.target.dataset.tab!==undefined){tab=Number(e.target.dataset.tab);history.replaceState(null,"","?"+query());render()}};
 $("content").onchange=e=>{if(e.target.id==="step")step=e.target.value;if(e.target.id==="device")device=e.target.value;if(e.target.id==="epoch")epoch=e.target.value;render()};
 function chart(label,x,series,names,unit="",digits=2,asTime=false){
  const index=charts.push({x,series,names,unit,digits,asTime})-1;
@@ -72,7 +82,7 @@ function plot({x,series,names,unit,digits,asTime},i){
  const X=v=>x.length===1?(l+r)/2:l+(v-x[0])/(x.at(-1)-x[0]||1)*(r-l);
  const Y=v=>b-(v-min)/(max-min||1)*(b-t);
  const lab=v=>asTime?new Date(v).toLocaleTimeString("en-GB"):"Epoch "+v;
- const stride=asTime&&x.length>1?x.slice(1).map((v,j)=>v-x[j]).sort((a,b)=>a-b)[Math.floor((x.length-1)/2)]:1;
+ const stride=x.length>1?x.slice(1).map((v,j)=>v-x[j]).sort((a,b)=>a-b)[Math.floor((x.length-1)/2)]:1;
  let html="";
  for(let n=0;n<4;n++){
   const v=min+(max-min)*n/3, y=Y(v);
@@ -106,19 +116,30 @@ function plot({x,series,names,unit,digits,asTime},i){
  el.onfocus=show;el.onpointerleave=el.onblur=()=>{tip.hidden=true;line.setAttribute("visibility","hidden")};
 }
 function training(metrics,estimate){
- const rows=metrics.filter(m=>m.kind==="metric");
+ const rows=metrics.filter(m=>m.kind==="metric").map(m=>({
+  ...m,samples_per_s:m.samples_per_s??(m.elapsed_s>0?m.samples/m.elapsed_s:null)
+ }));
  if(!rows.length)return empty("Waiting for metrics","Charts appear when the first training or validation split finishes.");
+ const detector=rows.some(m=>Number.isFinite(m.map50))||metrics.some(m=>m.config?.model==="quality-grid");
  const epochs=[...new Set(rows.map(m=>m.epoch))].sort((a,b)=>a-b);
  const vals=rows.filter(m=>m.split==="val"||m.split==="validation");
  const tr=rows.filter(m=>m.split==="train");
  const line=(list,key,scale)=>epochs.map(e=>{const v=list.find(m=>m.epoch===e)?.[key];return Number.isFinite(v)?v*scale:null});
  const panel=(name,key,unit,digits,scale=1)=>chart(name,epochs,[line(tr,key,scale),line(vals,key,scale)],["Train","Validation"],unit,digits);
- let body='<div class="grid">'+panel("Cross-entropy loss","loss","",4)+panel("Accuracy","accuracy","%",2,100)+panel("Throughput","samples_per_s"," img/s",1)+'</div>';
+ const series=(name,list,keys,labels,unit,digits,scale=1)=>chart(name,list.map(m=>m.epoch),keys.map(key=>list.map(m=>Number.isFinite(m[key])?m[key]*scale:null)),labels,unit,digits);
+ let body="";
+ if(detector){
+  const valid=vals.at(-1), best=Math.max(...vals.map(v=>v.map50));
+  if(valid)body+=note("<strong>Best validation mAP50 &nbsp; "+fmt(100*best,2)+"%</strong> &nbsp; · &nbsp; Latest "+fmt(100*valid.map50,2)+"% at epoch "+fmt(valid.epoch)+" &nbsp; · &nbsp; Precision "+pct(valid.precision)+" &nbsp; · &nbsp; Recall "+pct(valid.recall)+" at score ≥ "+fmt(valid.score_threshold));
+  body+='<div class="grid">'+series("Detection loss",tr,["loss"],["Train"],"",4)+series("Validation mAP50",vals,["map50"],["All classes"],"%",2,100)+series("Throughput",tr,["samples_per_s"],["Train"]," img/s",1)+'</div>';
+ }else{
+  body='<div class="grid">'+panel("Cross-entropy loss","loss","",4)+panel("Accuracy","accuracy","%",2,100)+panel("Throughput","samples_per_s"," img/s",1)+'</div>';
+ }
  if(estimate)body+=note('<strong>OI-20 estimate · 25 epochs</strong> &nbsp; '+time(estimate.full_s)+' including checkpoints &nbsp; · &nbsp; '+time(estimate.full_with_optional_test_s)+' including final test &nbsp; · &nbsp; Pilot projection'+(estimate.full_range_s?' ('+estimate.full_range_s.map(time).join(' – ')+')':''));
  const selectedEpoch=vals.find(v=>String(v.epoch)===epoch)||vals.at(-1);
- const acc=Object.entries(selectedEpoch?.class_accuracy||{}).sort((a,b)=>(b[1]??-1)-(a[1]??-1));
- body+='<div class="grid two"><section>'+title("Epoch history",'<small>Latest first</small>')+table(["Epoch","Split","Loss","Accuracy","Load","Wall"],rows.slice().reverse().map(m=>[fmt(m.epoch),esc(m.split),fmt(m.loss,4),pct(m.accuracy),time(m.load_s),time(m.elapsed_s)]))+'</section><section>'+title("Validation by class",options("epoch","Epoch",vals.map(v=>[v.epoch,v.epoch]),selectedEpoch?.epoch));
- body+=acc.length?table(["Class","Recall",""],acc.map(([key,v])=>[esc(key),pct(v),'<div style="background:#303641;min-width:55px;width:7vw"><div style="height:5px;width:'+Math.min(100,Math.max(0,Number(v)*100||0))+'%;background:var(--blue)"></div></div>'])):empty("No validation data","Class recall appears after validation.");
+ const acc=Object.entries((detector?selectedEpoch?.ap50:selectedEpoch?.class_accuracy)||{}).sort((a,b)=>(b[1]??-1)-(a[1]??-1));
+ body+='<div class="grid two"><section>'+title("Epoch history",'<small>Latest first</small>')+table(["Epoch","Split","Loss",detector?"mAP50":"Accuracy",detector?"Staging":"Load","Wall"],rows.slice().reverse().map(m=>[fmt(m.epoch),esc(m.split),fmt(m.loss,4),pct(detector?m.map50:m.accuracy),time(detector?m.stage_s:m.load_s),time(m.elapsed_s)]))+'</section><section>'+title("Validation by class",options("epoch","Epoch",vals.map(v=>[v.epoch,v.epoch]),selectedEpoch?.epoch));
+ body+=acc.length?table(["Class",detector?"AP50":"Recall",""],acc.map(([key,v])=>[esc(key),pct(v),'<div style="background:#303641;min-width:55px;width:7vw"><div style="height:5px;width:'+Math.min(100,Math.max(0,Number(v)*100||0))+'%;background:var(--blue)"></div></div>'])):empty("No validation data","Per-class scores appear after validation.");
  return body+'</section></div>';
 }
 function gpu(samples,start,end){
@@ -158,8 +179,11 @@ function render(){
   return;
  }
  const metrics=events("metrics.jsonl"),run=metrics.find(m=>m.kind==="run")||{},end=metrics.find(m=>m.kind==="end"),cfg=run.config||{},estimate=metrics.find(m=>m.kind==="estimate"),latest=metrics.filter(m=>m.epoch).at(-1);
- const status=end?"Completed":run.timestamp?"No end event":"Capture";
- const meta=[cfg.model,cfg.image_size?cfg.image_size+" × "+cfg.image_size:null,cfg.precision,cfg.batch_size?"Batch "+cfg.batch_size:null,cfg.mode,latest?"Epoch "+latest.epoch+" / "+run.epochs:null,latest?"Step "+latest.step:null,end?time(end.elapsed_s):null];
+ const recent=Date.now()-Date.parse(metrics.at(-1)?.timestamp)<30000;
+ const status=end?"Completed":run.timestamp?(recent?"In progress":"No end event"):"Capture";
+ const size=cfg.image_size??cfg.size,batch=cfg.batch_size??cfg.batch;
+ const lr=metrics.filter(m=>m.split==="train").at(-1)?.lr;
+ const meta=[cfg.model,size?size+" × "+size:null,cfg.precision,batch?"Batch "+batch:null,cfg.mode,latest?"Epoch "+latest.epoch+(run.epochs?" / "+run.epochs:""):null,latest?"Step "+latest.step:null,Number.isFinite(lr)?"LR "+fmt(lr,8):null,end?time(end.elapsed_s):null];
  $("heading").innerHTML='<h3>'+esc(cfg.dataset||"Local run")+'</h3><div class="row"><h1>'+esc(selected)+'</h1><span class="badge '+(end?"":"wait")+'">'+status+'</span></div><p>'+meta.filter(Boolean).map(esc).join(" &nbsp; · &nbsp; ")+'</p>';
  $("tabs").innerHTML=tabs.map((name,i)=>'<button data-tab="'+i+'" class="'+(tab===i?"active":"")+'">'+name+'</button>').join("");
  const skipped=Object.values(cache).reduce((a,c)=>a+c.skipped,0);
@@ -170,7 +194,8 @@ function render(){
  if(tab===3){
   const details=obj=>'<dl>'+Object.entries(obj).map(([k,v])=>'<dt>'+esc(k.replaceAll("_"," "))+'</dt><dd>'+esc(Array.isArray(v)?v.join(", "):v)+'</dd>').join("")+'</dl>';
   const cp=metrics.filter(m=>m.kind==="checkpoint");
-  body+='<div class="grid two"><section>'+title("Configuration")+details(cfg)+'</section><section>'+title("Lifecycle")+details({started:run.timestamp,ended:end?.timestamp,resumed_epoch:run.resumed_epoch,starting_step:run.step,startup:time(run.startup_s),elapsed:time(end?.elapsed_s)})+title("Checkpoints")+(cp.length?table(["Epoch","Step","Save time"],cp.map(c=>[fmt(c.epoch),fmt(c.step),time(c.elapsed_s)])):'<p class="muted">No checkpoint events</p>')+(estimate?title("OI-20 projection")+details(estimate):"")+'</section></div>';
+  const map=cp.some(c=>Number.isFinite(c.map50));
+  body+='<div class="grid two"><section>'+title("Configuration")+details(cfg)+'</section><section>'+title("Lifecycle")+details({started:run.timestamp,ended:end?.timestamp,resumed_epoch:run.resumed_epoch,starting_step:run.step,startup:time(run.startup_s),elapsed:time(end?.elapsed_s)})+title("Checkpoints")+(cp.length?table(["Epoch","Step",map?"mAP50":"Save time"],cp.map(c=>[fmt(c.epoch),fmt(c.step),map?pct(c.map50):time(c.elapsed_s)])):'<p class="muted">No checkpoint events</p>')+(estimate?title("OI-20 projection")+details(estimate):"")+'</section></div>';
  }
  $("content").innerHTML=body;
  charts.forEach(plot);

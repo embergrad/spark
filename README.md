@@ -17,10 +17,24 @@ Use one subdirectory per run. Spark discovers `metrics.jsonl`, `gpu.jsonl`
 (or `telemetry.jsonl`) and optional `trace.jsonl`. Place only trusted local
 logs here. A run link uses `?run=folder-name`. The open tab checks for
 changes every three seconds. Pause updates to inspect a point with the
-pointer or focus a chart and use the arrow keys.
+pointer or focus a chart and use the arrow keys. A link opened before
+the run starts waits for that directory. Append `&tab=gpu` to open GPU
+telemetry directly. The in-progress badge means metrics arrived in the
+last 30 seconds without an end event. It does not check process health.
+
+For live Ember detection runs, start the server as above, export
+`SPARK_ROOT` pointing to this checkout and run Ember's
+`experiments/yolo/quality_run.sh` with a fresh directory directly inside
+the watched folder. The training script streams epoch metrics while
+Spark samples the GPU into the same folder. The dashboard reads both
+files without modifying training state.
 
 - **Training** shows train and validation loss, accuracy, throughput, loading
   time, class recall and optional OI-20 duration estimates.
+  For detection runs, it shows train loss, validation mAP50, precision and
+  recall at the logged score threshold, per-class AP50 and train images/s.
+  Throughput falls back to samples divided by split wall time. Validation
+  points appear only for measured epochs.
 - **GPU** shows the full sample window for one GPU, including any samples
   outside training. Missing readings leave gaps.
 - **Kernels** groups a short trace by operation, graph node and kernel,
