@@ -2,6 +2,8 @@
 
 See [matched step comparisons](TRACE_COMPARISON.md) for the CPU-only analysis tool and OI-20 layout experiment.
 
+To measure host and device transfers alongside kernel activity, see [optional memcpy sidecars](MEMCPY.md).
+
 Spark records individual CUDA kernel executions with CUPTI Activity.
 This prototype was tested in WSL2 on a GeForce RTX 5060 Ti using the
 CUDA 13.3 toolkit, GCC, stock Mojo 1.2.0 and Python 3. It reads

@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <filesystem>
 #include <mutex>
 #include <sstream>
 #include <string>
@@ -22,6 +23,30 @@ struct Kernel {
     uint32_t corr, device, stream, graph;
     std::string name;
 };
+struct Copy {
+    uint64_t start, end, node, bytes;
+    uint32_t corr, runtime, device, stream, graph;
+    uint8_t kind, src, dst;
+};
+
+const char* direction(uint8_t kind) {
+    switch (kind) {
+        case CUPTI_ACTIVITY_MEMCPY_KIND_HTOD: return "H2D";
+        case CUPTI_ACTIVITY_MEMCPY_KIND_DTOH: return "D2H";
+        case CUPTI_ACTIVITY_MEMCPY_KIND_DTOD: return "D2D";
+        case CUPTI_ACTIVITY_MEMCPY_KIND_HTOA: return "H2A";
+        case CUPTI_ACTIVITY_MEMCPY_KIND_ATOH: return "A2H";
+        case CUPTI_ACTIVITY_MEMCPY_KIND_ATOA: return "A2A";
+        case CUPTI_ACTIVITY_MEMCPY_KIND_ATOD: return "A2D";
+        case CUPTI_ACTIVITY_MEMCPY_KIND_DTOA: return "D2A";
+        case CUPTI_ACTIVITY_MEMCPY_KIND_HTOH: return "H2H";
+        case CUPTI_ACTIVITY_MEMCPY_KIND_PTOP: return "P2P";
+        default: return "unknown";
+    }
+}
+
+std::vector<Copy> copies;
+std::ofstream copy_out;
 std::mutex lock;
 std::vector<Kernel> kernels;
 std::unordered_map<uint32_t, uint64_t> ids, steps;
@@ -63,6 +88,11 @@ void CUPTIAPI collect(CUcontext context, uint32_t stream, uint8_t* buffer,
             auto* e = reinterpret_cast<CUpti_ActivityExternalCorrelation*>(record);
             if (e->externalKind == step_kind) steps[e->correlationId] = e->externalId;
             if (e->externalKind == custom) ids[e->correlationId] = e->externalId;
+        } else if (record->kind == CUPTI_ACTIVITY_KIND_MEMCPY) {
+            auto* c = reinterpret_cast<CUpti_ActivityMemcpy6*>(record);
+            copies.push_back({c->start, c->end, c->graphNodeId, c->bytes,
+                              c->correlationId, c->runtimeCorrelationId, c->deviceId,
+                              c->streamId, c->graphId, c->copyKind, c->srcKind, c->dstKind});
         } else if (record->kind == CUPTI_ACTIVITY_KIND_CONCURRENT_KERNEL) {
             auto* k = reinterpret_cast<CUpti_ActivityKernel12*>(record);
             kernels.push_back({k->start, k->end, k->graphNodeId, k->correlationId,
@@ -95,7 +125,16 @@ int32_t spark_start() {
     if (started) return -1;
     started = true;
     const char* path = std::getenv("SPARK_TRACE");
-    out.open(path ? path : "spark.jsonl");
+    const std::filesystem::path trace(path ? path : "spark.jsonl");
+    if (auto* env = std::getenv("SPARK_MEMCPY"); env && std::string(env) == "1") {
+        const auto sidecar = trace.parent_path() / "memcpy.jsonl";
+        std::error_code error;
+        if (trace == sidecar || std::filesystem::equivalent(trace, sidecar, error))
+            return -1;
+        copy_out.open(sidecar);
+        if (!copy_out) return -1;
+    }
+    out.open(trace);
     if (!out) return -1;
     if (auto* env = std::getenv("SPARK_NAMES")) {
         std::istringstream input(env);
@@ -115,6 +154,8 @@ int32_t spark_start() {
         return -1;
     for (auto k : kinds)
         if (check(cuptiActivityEnable(k), "ActivityEnable")) return -1;
+    if (copy_out.is_open() && check(cuptiActivityEnable(CUPTI_ACTIVITY_KIND_MEMCPY), "MemcpyEnable"))
+        return -1;
     active = true;
     return 0;
 }
@@ -157,6 +198,7 @@ int32_t spark_stop() {
     if (!active || depth || in_step) return -1;
     active = false;
     check(cuptiActivityFlushAll(0), "FlushAll");
+    if (copy_out.is_open()) check(cuptiActivityDisable(CUPTI_ACTIVITY_KIND_MEMCPY), "MemcpyDisable");
     for (auto k : kinds) check(cuptiActivityDisable(k), "ActivityDisable");
     std::lock_guard<std::mutex> guard(lock);
     std::sort(kernels.begin(), kernels.end(), [](const Kernel& a, const Kernel& b) {
@@ -177,6 +219,33 @@ int32_t spark_stop() {
             << ",\"step_id\":" << step << ",\"operation\":" << (label == names.end() ? "null" : quote(label->second))
             << ",\"device\":" << k.device << ",\"stream\":" << k.stream
             << ",\"graph_id\":" << k.graph << ",\"graph_node_id\":" << k.node << "}\n";
+    }
+    if (copy_out.is_open()) {
+        std::sort(copies.begin(), copies.end(), [](const Copy& a, const Copy& b) {
+            return a.start < b.start;
+        });
+        size_t scoped = 0;
+        for (const auto& c : copies) {
+            auto step = steps.find(c.corr);
+            if (step == steps.end() && c.runtime) step = steps.find(c.runtime);
+            const auto sid = step == steps.end() ? 0 : step->second;
+            scoped += sid != 0;
+            if (!c.start || c.end <= c.start) failed = true;
+            copy_out << "{\"kind\":\"memcpy\",\"direction\":\"" << direction(c.kind)
+                << "\",\"bytes\":" << c.bytes << ",\"src_kind\":" << unsigned(c.src)
+                << ",\"dst_kind\":" << unsigned(c.dst)
+                << ",\"start_ns\":" << c.start << ",\"end_ns\":" << c.end
+                << ",\"duration_ns\":" << (c.end > c.start ? c.end - c.start : 0)
+                << ",\"correlation_id\":" << c.corr << ",\"runtime_correlation_id\":" << c.runtime
+                << ",\"step_id\":" << sid << ",\"device\":" << c.device
+                << ",\"stream\":" << c.stream << ",\"graph_id\":" << c.graph
+                << ",\"graph_node_id\":" << c.node << "}\n";
+        }
+        copy_out << "{\"kind\":\"summary\",\"copies\":" << copies.size()
+            << ",\"step_copies\":" << scoped << ",\"dropped\":" << dropped
+            << ",\"failed\":" << (failed ? "true" : "false") << "}\n";
+        copy_out.close();
+        if (!copy_out) failed = true;
     }
     out << "{\"kind\":\"summary\",\"kernels\":" << kernels.size()
         << ",\"step_kernels\":" << assigned << ",\"correlated\":" << correlated << ",\"dropped\":" << dropped

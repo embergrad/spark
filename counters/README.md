@@ -1,5 +1,7 @@
 # NVIDIA hardware counter probe
 
+See [the OI-20 RGB convolution probe](OI20.md) for a stock Ember training example.
+
 Run from the Spark repository root on a CUDA host with Nsight Compute
 (`ncu`) and a working [native example](../native/README.md). If
 `build/ember_gpu` already exists, only the last command is needed.
