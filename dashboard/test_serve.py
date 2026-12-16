@@ -14,6 +14,20 @@ class DashboardTests(unittest.TestCase):
         self.run = self.root / "one"
         self.run.mkdir()
 
+    def test_grouped_runs(self):
+        group = self.run / "nested"
+        group.mkdir()
+        (group / "diagnostics.jsonl").touch()
+        hidden = self.run / ".hidden"
+        hidden.mkdir()
+        (hidden / "metrics.jsonl").touch()
+        (self.run / "alias").symlink_to(group, target_is_directory=True)
+        other = self.run / "empty" / "third"
+        other.mkdir(parents=True)
+        (other / "metrics.jsonl").touch()
+        self.assertEqual(list(scan(self.root)), ["one/nested"])
+        self.assertEqual(list(scan(self.root)["one/nested"]), ["diagnostics.jsonl"])
+
     def test_partial_and_malformed(self):
         p = self.run / "metrics.jsonl"
         p.write_text('{"kind":"run"}\n{"bad":NaN}\n{"kind":')

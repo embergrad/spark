@@ -30,3 +30,27 @@ assert.match(classification,/Cross-entropy loss/);
 assert.doesNotMatch(classification,/mAP50/);
 assert.equal(vm.runInContext("charts.at(-1).series[0][0]", ctx), 100);
 setImmediate(() => assert.match(elements.content.innerHTML, /Waiting for this run/));
+
+const profile = ctx.training([
+  {kind:"run",config:{model:"quality-grid"}},
+  {...train,step:1,traced:false},{...train,step:2,traced:true}
+]);
+assert.match(profile,/1 warmup steps/);
+assert.equal(vm.runInContext("charts.at(-1).axis",ctx),"Step");
+assert.match(ctx.training([{...val,split:"test"}]),/Test AP50 by class/);
+
+const inference = {...val,samples:100,elapsed_s:1,inference_s:[.02,.08],detections:20,true_positives:4};
+assert.equal(ctx.inferenceSpeed(inference),1000);
+const measures=ctx.numericFields(inference);
+assert.equal(measures.get("fp"),16);
+assert.equal(measures.get("ap50.Dog"),.25);
+assert.equal(measures.get("fp_per_image"),.16);
+assert.equal(measures.get("samples_per_s"),100);
+const explorer=ctx.metricExplorer([train,inference],[]);
+assert.match(explorer,/Inference \(images\/s\)/);
+assert.match(explorer,/Original JSON/);
+assert.match(explorer,/AP50 \/ Dog/);
+
+ctx.metricExplorer([{kind:"run",config:{batch:16}}],[]);
+ctx.metricExplorer([{kind:"run",config:{batch:16}},train],[]);
+assert.equal(vm.runInContext("charts.at(-1).series[0][0]",ctx),12500);

@@ -13,7 +13,9 @@ and open [Spark on localhost](http://127.0.0.1:8765/). The server binds to
 IPv4 loopback, uses the Python standard library and reads files locally.
 Choose another port with `--port`. Stop a foreground instance with Ctrl+C.
 
-Use one subdirectory per run. Spark discovers `metrics.jsonl`, `gpu.jsonl`
+Use one subdirectory per run, optionally inside one group folder. A group
+without logs exposes its immediate child runs as `group/run`. Hidden
+directories and symlinks are skipped. Spark discovers `metrics.jsonl`, `gpu.jsonl`
 (or `telemetry.jsonl`) and optional `trace.jsonl`. Place only trusted local
 logs here. A run link uses `?run=folder-name`. The open tab checks for
 changes every three seconds. Pause updates to inspect a point with the
@@ -34,7 +36,16 @@ files without modifying training state.
   For detection runs, it shows train loss, validation mAP50, precision and
   recall at the logged score threshold, per-class AP50 and train images/s.
   Throughput falls back to samples divided by split wall time. Validation
-  points appear only for measured epochs.
+  points appear only for measured epochs. An optional `diagnostics.jsonl`
+  with a validation summary for the best checkpoint adds small-object AP,
+  recall at one false positive per image and false positives at 15% recall.
+- **Metrics** exposes numeric fields by event and epoch or step. Select
+  a metric to plot its history or inspect a record with its original JSON.
+  End-to-end throughput uses samples divided by split duration. Inference
+  throughput uses samples divided by the sum of inference durations, excluding
+  loading and postprocessing. Open `?run=folder-name&tab=metrics` directly.
+  Active tabs check for changed dashboard assets every 15 seconds and
+  reload the selected run and section when needed.
 - **GPU** shows the full sample window for one GPU, including any samples
   outside training. Missing readings leave gaps.
 - **Kernels** groups a short trace by operation, graph node and kernel,

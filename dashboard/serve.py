@@ -7,7 +7,7 @@ import math
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-FILES = ("metrics.jsonl", "gpu.jsonl", "telemetry.jsonl", "trace.jsonl")
+FILES = ("metrics.jsonl", "gpu.jsonl", "telemetry.jsonl", "trace.jsonl", "diagnostics.jsonl")
 STATIC = {
     "/": ("index.html", "text/html"),
     "/app.js": ("app.js", "text/javascript"),
@@ -17,9 +17,11 @@ ROOT = Path(__file__).resolve().parent
 
 
 def scan(directory):
+    """Expose direct runs and one optional grouping level only."""
     runs = {}
-    if directory.is_dir():
-        for path in directory.iterdir():
+
+    def visit(parent, grouped=False):
+        for path in parent.iterdir():
             if path.name.startswith(".") or path.is_symlink() or not path.is_dir():
                 continue
             files = {}
@@ -29,7 +31,12 @@ def scan(directory):
                     stat = file.stat()
                     files[name] = f"{stat.st_size}-{stat.st_mtime_ns}"
             if files:
-                runs[path.name] = files
+                runs[path.relative_to(directory).as_posix()] = files
+            elif not grouped:
+                visit(path, True)
+
+    if directory.is_dir():
+        visit(directory)
     return runs
 
 
