@@ -11,7 +11,7 @@ const title=(label,extra="")=>'<div class="row"><h2>'+label+'</h2>'+extra+'</div
 const options=(id,label,pairs,value)=>'<label>'+label+' <select id="'+id+'">'+pairs.map(([v,n])=>'<option value="'+esc(v)+'" '+(String(v)===String(value)?'selected':'')+'>'+esc(n)+'</option>').join("")+'</select></label>';
 const colors=["#c0f575","#8eb5ff","#ffc779"];
 const tabs=["Training","GPU","Kernels","Run details"];
-let runs=[], selected=new URLSearchParams(location.search).get("run")||"",tab=0,paused=false,busy=false,cache={},charts=[],step="",device="",epoch="",lastView="";
+let runs=[], selected=new URLSearchParams(location.search).get("run")||"",tab=new URLSearchParams(location.search).get("tab")==="kernels"?2:0,paused=false,busy=false,cache={},charts=[],step="",device="",epoch="",lastView="";
 const events=name=>cache[name]?.events||[];
 function historyList(){
  const matches=runs.filter(r=>r.id.toLowerCase().includes($("filter").value.toLowerCase()));
@@ -49,13 +49,13 @@ async function refresh(){
 }
 $("runs").onclick=e=>{
  const b=e.target.closest("button");if(!b||selected===b.dataset.run)return;
- selected=b.dataset.run;history.replaceState(null,'','?'+new URLSearchParams({run:selected}));cache={};step=device=epoch="";historyList();lastView="";
+ selected=b.dataset.run;history.replaceState(null,'','?'+new URLSearchParams(tab===2?{run:selected,tab:"kernels"}:{run:selected}));cache={};step=device=epoch="";historyList();lastView="";
  $("content").textContent="Loading…";$("heading").textContent=selected;
  const load=()=>busy?setTimeout(load,100):refresh();load();
 };
 $("filter").oninput=historyList;
 $("pause").onclick=()=>{paused=!paused;$("pause").textContent=paused?"Resume":"Pause updates";$("status").textContent=paused?"Paused":"Live";$("status").className=paused?"":"on";if(!paused)refresh()};
-$("tabs").onclick=e=>{if(e.target.dataset.tab!==undefined){tab=Number(e.target.dataset.tab);render()}};
+$("tabs").onclick=e=>{if(e.target.dataset.tab!==undefined){tab=Number(e.target.dataset.tab);history.replaceState(null,"","?"+new URLSearchParams(tab===2?{run:selected,tab:"kernels"}:{run:selected}));render()}};
 $("content").onchange=e=>{if(e.target.id==="step")step=e.target.value;if(e.target.id==="device")device=e.target.value;if(e.target.id==="epoch")epoch=e.target.value;render()};
 function chart(label,x,series,names,unit="",digits=2,asTime=false){
  const index=charts.push({x,series,names,unit,digits,asTime})-1;
@@ -142,12 +142,12 @@ function kernels(trace){
   const g=groups.get(key);g.times.push(k.duration_ns/1000);g.sum+=k.duration_ns/1000;
  }
  const list=[...groups.values()].sort((a,b)=>b.sum-a.sum);
- let body='<div class="row">'+options("step","Step",[["","All"],...steps.map(n=>[n,n||"Outside steps"])],step)+'<span>'+data.length+' kernels · '+data.filter(k=>!k.operation).length+' unassigned</span></div>';
+ let body='<div class="row">'+options("step","Step",[["","All"],...steps.map(n=>[n,n||"Outside steps"])],step)+'<span>'+data.length+' kernels · '+data.filter(k=>!k.operation).length+' without operation labels</span></div>';
  if(!summary||summary.failed||summary.dropped||summary.kernels!==rows.length)body+=note("Incomplete trace · dropped "+fmt(summary?.dropped),true);
- else body+=note("Trace total · "+fmt(summary.correlated)+" / "+fmt(summary.kernels)+" correlated · 0 dropped. Summed device times can overlap. Select an operation to inspect its kernel.");
+ else body+=note("Trace total · "+fmt(rows.filter(k=>k.step_id).length)+" / "+fmt(summary.kernels)+" assigned to steps · "+fmt(summary.correlated)+" with operation labels · 0 dropped. Summed device times can overlap. Select an operation to inspect its kernel.");
  return body+'<section>'+table(["Operation / kernel","Graph · node","Calls","Median µs","p95 µs","Sum µs"],list.map(({k,times,sum})=>{
   times.sort((a,b)=>a-b);const n=times.length;
-  return ['<details><summary>'+esc(k.operation||"Unassigned")+'</summary><code>'+esc(k.name)+'</code></details>',k.graph_id?esc(k.graph_id)+" · "+esc(k.graph_node_id):"—",n,fmt((times[Math.floor((n-1)/2)]+times[Math.floor(n/2)])/2,3),fmt(times[Math.ceil(n*.95)-1],3),fmt(sum,2)];
+  return ['<details><summary>'+esc(k.operation||(k.name.length>68?k.name.slice(0,68)+"…":k.name))+'</summary><code>'+esc(k.name)+'</code></details>',k.graph_id?esc(k.graph_id)+" · "+esc(k.graph_node_id):"—",n,fmt((times[Math.floor((n-1)/2)]+times[Math.floor(n/2)])/2,3),fmt(times[Math.ceil(n*.95)-1],3),fmt(sum,2)];
  }))+'</section>';
 }
 function render(){
