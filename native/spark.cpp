@@ -50,7 +50,8 @@ std::ofstream copy_out;
 std::mutex lock;
 std::vector<Kernel> kernels;
 std::unordered_map<uint32_t, uint64_t> ids, steps;
-std::unordered_map<uint64_t, std::string> names;
+using Names = std::unordered_map<uint64_t, std::string>;
+Names names, configured;
 std::ofstream out;
 std::atomic<bool> failed{false};
 size_t dropped = 0;
@@ -105,10 +106,57 @@ void CUPTIAPI collect(CUcontext context, uint32_t stream, uint8_t* buffer,
     std::free(buffer);
 }
 
+bool read_names(Names& names) {
+    if (auto* env = std::getenv("SPARK_NAMES")) {
+        std::istringstream input(env);
+        std::string item;
+        while (std::getline(input, item, ',')) {
+            char* end = nullptr;
+            auto id = std::strtoull(item.c_str(), &end, 10);
+            if (!id || *end != '=' || !end[1]) return false;
+            names[id] = end + 1;
+        }
+    } else {
+        names = {{1, "matmul_into"}, {2, "relu_"}, {3, "graph_replay"}, {5, "backward"}, {6, "mse"}, {7, "sgd"},
+                 {8, "conv2d"}, {9, "conv2d_backward"},
+                 {10, "max_pool2d"}, {11, "max_pool2d_backward"}};
+    }
+    return true;
+}
+
+bool configure_names() {
+    std::lock_guard<std::mutex> guard(lock);
+    if (!read_names(configured)) return false;
+    for (const auto& entry : configured) {
+        if (!names.emplace(entry).second) {
+            std::fprintf(stderr, "spark: SPARK_NAMES changed and conflicts with a registered label\n");
+            return false;
+        }
+    }
+    return true;
+}
+
+// Reject truncated, overlong, surrogate and out-of-range UTF-8 sequences.
+bool utf8(const std::string& value) {
+    for (size_t i = 0; i < value.size();) {
+        unsigned char c = value[i++];
+        if (c < 0x80) continue;
+        if (c < 0xc2 || c > 0xf4) return false;
+        unsigned n = c < 0xe0 ? 1 : c < 0xf0 ? 2 : 3;
+        if (i + n > value.size()) return false;
+        unsigned char d = value[i];
+        if ((c == 0xe0 && d < 0xa0) || (c == 0xed && d > 0x9f) ||
+            (c == 0xf0 && d < 0x90) || (c == 0xf4 && d > 0x8f)) return false;
+        while (n--) if ((value[i++] & 0xc0) != 0x80) return false;
+    }
+    return true;
+}
+
 std::string quote(const std::string& value) {
     std::string s = "\"";
+    const bool valid = utf8(value);
     for (unsigned char c : value) {
-        if (c < 32 || c >= 127) {
+        if (c < 32 || (!valid && c >= 127)) {
             char escaped[7];
             std::snprintf(escaped, sizeof escaped, "\\u%04x", unsigned(c));
             s += escaped;
@@ -136,20 +184,7 @@ int32_t spark_start() {
     }
     out.open(trace);
     if (!out) return -1;
-    if (auto* env = std::getenv("SPARK_NAMES")) {
-        std::istringstream input(env);
-        std::string item;
-        while (std::getline(input, item, ',')) {
-            char* end = nullptr;
-            auto id = std::strtoull(item.c_str(), &end, 10);
-            if (!id || *end != '=' || !end[1]) return -1;
-            names[id] = end + 1;
-        }
-    } else {
-        names = {{1, "matmul_into"}, {2, "relu_"}, {3, "graph_replay"}, {5, "backward"}, {6, "mse"}, {7, "sgd"},
-                 {8, "conv2d"}, {9, "conv2d_backward"},
-                 {10, "max_pool2d"}, {11, "max_pool2d_backward"}};
-    }
+    if (!configure_names()) return -1;
     if (check(cuptiActivityRegisterCallbacks(allocate, collect), "RegisterCallbacks"))
         return -1;
     for (auto k : kinds)
@@ -157,6 +192,36 @@ int32_t spark_start() {
     if (copy_out.is_open() && check(cuptiActivityEnable(CUPTI_ACTIVITY_KIND_MEMCPY), "MemcpyEnable"))
         return -1;
     active = true;
+    return 0;
+}
+
+uint64_t spark_register_name(const char* label, uint64_t length) {
+    if (!label || !length || length > 1024) return 0;
+    try {
+        const std::string value(label, length);
+        if (!utf8(value)) return 0;
+        // FNV-1a, restricted to positive 31-bit IDs. Reserve explicit names
+        // before capture too, when compiled modules are typically loaded.
+        uint32_t hash = 2166136261u;
+        for (unsigned char c : value) hash = (hash ^ c) * 16777619u;
+        constexpr uint32_t base = 1u << 30;
+        std::lock_guard<std::mutex> guard(lock);
+        Names pending;
+        if (!started && !read_names(pending)) return 0;
+        const auto& reserved = started ? configured : pending;
+        for (uint32_t i = 0; i < base; ++i) {
+            uint64_t id = base | ((hash + i) & (base - 1));
+            if (reserved.count(id)) continue;
+            auto found = names.find(id);
+            if (found == names.end()) {
+                names.emplace(id, value);
+                return id;
+            }
+            if (found->second == value) return id;
+        }
+    } catch (...) {
+        // Do not let allocation errors cross the C ABI.
+    }
     return 0;
 }
 

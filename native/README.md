@@ -38,8 +38,8 @@ selected sources. Plain Mojo on PATH still works with older checkouts.
 
 Link `native/libspark.so` into the Mojo executable with
 `-Xlinker "$PWD/native/libspark.so"`. Use the C ABI in [spark.h](spark.h)
-via Mojo's `std.ffi.external_call`. Every function returns Int32 and
-zero means success. Use a single tracing session per process and a
+via Mojo's `std.ffi.external_call`. Session and range functions return Int32
+with zero for success. Name registration returns a UInt64 operation ID. Use a single tracing session per process and a
 single host thread for these calls.
 
 Operation pushes and pops are no-ops outside an active session, so
@@ -59,6 +59,32 @@ this table. Set `SPARK_NAMES=1=matmul_into,2=relu_,3=graph_replay` to map positi
 integer IDs to simple ASCII names without commas. Use `SPARK_TRACE`
 to select a writable file. By default the collector overwrites
 `spark.jsonl` in the current directory. Use a separate file for each run.
+
+## Compiled formulas
+
+With a [fresh instrumented Python build](#check-python-builds-with-both-compilers)
+and Ember's compiled formula hooks, the eager dispatch of a function named
+`affine_update` appears as `compile.affine_update`. Functions sharing a name
+are grouped together. Lambdas use `compile.formula`. The same label covers a
+formula's forward and backward kernels. A graph replay keeps its replay label.
+Function names are recorded in traces, so avoid including private data in them.
+
+Ember calls `spark_register_name(label, length)` once per loaded formula
+variant, including disk cache hits. The collector copies 1–1024 bytes of
+valid UTF-8 before or during a session and returns zero on failure. For
+each launch, reuse the returned ID with `spark_push(id)` and `spark_pop()`.
+No name lookup or hashing is needed on the dispatch path.
+
+Set `SPARK_NAMES` before loading formulas and leave it unchanged. Registered
+IDs use the low 30 bits of FNV-1a (32-bit) with bit 30 set. Linear probing
+skips configured IDs and hash collisions, so compare labels across runs
+when registration order may differ. Use IDs below 2³⁰ for manual ranges.
+If a later change to `SPARK_NAMES` claims a registered ID, session startup fails.
+
+After building the collector, run `python3 native/check_names.py` on an
+NVIDIA GPU with compute capability 8.0 or newer to check CUDA launches,
+name collisions, UTF-8 and JSON escaping. Rebuild instrumented targets in
+new directories whenever the linked collector changes.
 
 ## Read the trace
 
