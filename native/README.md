@@ -28,6 +28,12 @@ Omit `--ember-iterations` for generic integrity checks. With that option
 the validator additionally expects one eager matrix multiplication, one
 eager ReLU and one graph replay with two distinct CUDA nodes per iteration.
 
+For the [optional Ember Mojo SDK](https://github.com/nico-byte/modular/releases/tag/mojo/v1.2.0%2Bember.5)
+use an Ember checkout with `python/ember_build.py` and run, for example,
+`ember-sdk exec bash examples/auto.sh`. The native examples and
+`overhead/build.sh` use Ember's CLI to pair the active compiler with its
+selected sources. Plain Mojo on PATH still works with older checkouts.
+
 ## Instrument another workload
 
 Link `native/libspark.so` into the Mojo executable with
@@ -152,3 +158,29 @@ graph trace on this device recorded 164 replay kernels with zero drops.
 The requested 50 ms sampling period covers process startup as well as the
 workload. Only one reading landed between the run and end events in each
 test. These diagnostic samples cannot support throughput or power claims.
+
+## Check Python builds with both compilers
+
+The historical trainer example above uses stock Mojo. For SDK support use
+an Ember revision that defines `build_instrumented` in `python/ember_backend.py`.
+Start in the Spark root with a stock Python environment, and install the
+SDK following the linked release instructions. Put `ember-sdk` on PATH
+or set `EMBER_SDK` to its absolute executable path.
+
+```bash
+export EMBER_ROOT=/absolute/path/to/ember
+sdk=${EMBER_SDK:-ember-sdk}
+mkdir -p build
+native/build_python.sh "$PWD/build/stock"
+"$sdk" exec bash native/build_python.sh "$PWD/build/generic"
+native/check_python.sh "$PWD/build/stock" "$PWD/build/generic"
+PYTHONPATH="$PWD/build/generic" "$sdk" exec python3 -c 'import ember; print(ember._ext.__file__)'
+```
+
+Prefix the trainer in the earlier example with the same `PYTHONPATH` and
+SDK launcher. Use the same absolute `--spark-lib` path at runtime. The check
+verifies the imported extension and collector, rejects exchanging the two
+targets, and checks that forcing the generated backend rejects the generic
+build. Each build requires a fresh directory. An incomplete target retains
+`.spark-incomplete` until the linker dependency is verified. Rebuild after
+changing the compiler, backend, package sources or collector.

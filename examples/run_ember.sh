@@ -14,7 +14,7 @@ export SPARK_NAMES="1=matmul_into,2=relu_,3=graph_replay"
 export LD_LIBRARY_PATH="$root/native:${CUDA_HOME:-/usr/local/cuda}/lib64${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 mkdir -p "$root/build" "$(dirname -- "$SPARK_TRACE")"
 exe="$root/build/ember_gpu"
-mojo build -I "$ember" "$root/examples/ember_gpu.mojo" -Xlinker "$lib" -o "$exe"
+"$root/native/ember_build.sh" "$root/examples/ember_gpu.mojo" -Xlinker "$lib" -o "$exe"
 if [[ -n ${PAIRS:-} ]]; then
     exec python3 "$root/examples/pairs.py" "$exe" "$count" "$PAIRS"
 fi

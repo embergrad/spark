@@ -6,7 +6,7 @@ mkdir -p build
 export SPARK_TRACE="$PWD/build/fused.jsonl"
 export SPARK_NAMES=4=square_plus_one
 export LD_LIBRARY_PATH="$PWD/native${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-mojo build -I "${EMBER_ROOT:-/mnt/c/dev/mojo-torch}" examples/fused.mojo \
+native/ember_build.sh examples/fused.mojo \
     -Xlinker "$PWD/native/libspark.so" -o build/fused
 build/fused
 python3 - "$SPARK_TRACE" <<'PY'
