@@ -6,8 +6,10 @@ const path = require("node:path");
 
 const elements = {};
 const ctx = {
-  document: { getElementById: id => elements[id] ??= {} },
+  document: { getElementById: id => elements[id] ??= {}, documentElement: { dataset: {} }, addEventListener() {}, querySelector() {} },
   window: { addEventListener() {} },
+  addEventListener() {},
+  localStorage: { getItem: () => null, setItem() {} },
   location: { search: "?run=next&tab=gpu" },
   URLSearchParams,
   fetch: async () => ({ ok: true, json: async () => [] }),

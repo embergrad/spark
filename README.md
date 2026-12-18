@@ -17,14 +17,40 @@ Use one subdirectory per run, optionally inside one group folder. A group
 without logs exposes its immediate child runs as `group/run`. Hidden
 directories and symlinks are skipped. Spark discovers `metrics.jsonl`, `gpu.jsonl`
 (or `telemetry.jsonl`) and optional `trace.jsonl`. Place only trusted local
-logs here. A run link uses `?run=folder-name`. The open tab checks for
+logs here.
+
+The home page is a table of every run with its status, framework, dataset
+and model, best quality metric, median train images/s, wall time,
+captured files and start time. Search by name, status, framework, dataset or model, narrow
+the table with the Status, Framework, Dataset and Captures filters, sort by
+any column, and expand a group to see its runs. Tick two runs and choose
+**Compare these two** to open the first with the second as its baseline.
+The server caches each run's summary until its metrics file changes.
+
+A run link uses `?run=folder-name`. The run page opens with a header of
+facts (framework, model, dataset, precision, batch, progress, wall time and
+outcome) and tabs for Training, Metrics, GPU, Kernels, Controls and Run
+details. A capture without metrics opens on Kernels or GPU. The open tab checks for
 changes every three seconds. Pause updates to inspect a point with the
 pointer or focus a chart and use the arrow keys. A link opened before
 the run starts waits for that directory. Append `&tab=gpu` to open GPU
 telemetry directly.
 
-Search run history for `failed` or `interrupted` to find recorded failures
-and interruptions. The last `end` event takes priority over test scores.
+Training and GPU compare the run with a baseline. Spark suggests a completed
+run without schema problems that has the same dataset, model, seed and
+every shared setting on another framework, then another mode of the same
+framework, then another build or version. Repeats of the same build are not
+suggested. The picker above the charts says why it chose the run and lists
+other matched runs and unmatched runs on the same dataset. Choose another to
+add `&base=group%2Frun` to the link, or `&base=none` to hide the baseline.
+When nothing matches, the run shows no baseline.
+
+The dashboard is light by default. The theme button in the top bar
+switches to dark, and the browser remembers the choice.
+
+Filter by the **Failed** or **Possibly interrupted** status, or search for
+`failed` or `interrupted`, to find recorded failures and interruptions.
+The last `end` event takes priority over test scores.
 Legacy ends without a status and standalone detection test results count
 as completed. Without an end, the badge changes from **In progress** to
 **Possibly interrupted** after 30 seconds without metrics. This checks
@@ -37,8 +63,11 @@ the watched folder. The training script streams epoch metrics while
 Spark samples the GPU into the same folder. The dashboard reads both
 files without modifying training state.
 
-- **Training** shows train and validation loss, accuracy, throughput, loading
-  time, class recall and optional OI-20 duration estimates.
+- **Training** starts with a table of best and final validation scores,
+  lowest validation loss, median images/s, wall time and compile time, with
+  the baseline and the difference when one is set. Charts show train and
+  validation loss, accuracy, throughput, loading time, class recall and
+  optional OI-20 duration estimates, with the baseline dashed.
   For detection runs, it shows train loss, validation mAP50, precision and
   recall at the logged score threshold, per-class AP50 and train images/s.
   Throughput falls back to samples divided by split wall time. Validation
@@ -52,10 +81,15 @@ files without modifying training state.
   loading and postprocessing. Open `?run=folder-name&tab=metrics` directly.
   Active tabs check for changed dashboard assets every 15 seconds and
   reload the selected run and section when needed.
-- **GPU** shows the full sample window for one GPU, including any samples
-  outside training. Missing readings leave gaps.
+- **GPU** shows the full sample window for one GPU in seconds since the run
+  started, including any samples outside training, with the logged run shaded
+  and medians taken inside it. The baseline is dashed and aligned at its own
+  start. Missing readings leave gaps.
 - **Kernels** groups a short trace by operation, graph node and kernel,
-  with a step selector and unassigned-kernel counts.
+  with each operation's share of kernel time as a bar. Expand an operation
+  to see its kernels. Select one step, or view all steps; with two to four
+  steps, each gets a column and the table shows the change from the first
+  step to the last. Kernels without operation labels are counted.
 - **Run details** shows repository revisions, framework, compiler evidence,
   hardware, dataset, seed, resume state, outcome and checkpoint costs.
 - **Controls** links untraced timings to their target and compares matched
