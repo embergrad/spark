@@ -10,15 +10,52 @@ const table=(cols,rows)=>'<div class="scroll"><table><thead><tr>'+cols.map(c=>'<
 const title=(label,extra="")=>'<div class="row"><h2>'+label+'</h2>'+extra+'</div>';
 const options=(id,label,pairs,value)=>'<label>'+label+' <select id="'+id+'">'+pairs.map(([v,n])=>'<option value="'+esc(v)+'" '+(String(v)===String(value)?'selected':'')+'>'+esc(n)+'</option>').join("")+'</select></label>';
 const colors=["#c0f575","#8eb5ff","#ffc779"];
-const tabs=["Training","GPU","Kernels","Run details","Metrics"];
-const tabKeys=["","gpu","kernels","details","metrics"];
+const tabs=["Training","GPU","Kernels","Run details","Metrics","Controls"];
+const tabKeys=["","gpu","kernels","details","metrics","controls"];
 const query=()=>new URLSearchParams(tab?{run:selected,tab:tabKeys[tab]}:{run:selected});
 let runs=[], selected=new URLSearchParams(location.search).get("run")||"",tab=Math.max(0,tabKeys.indexOf(new URLSearchParams(location.search).get("tab"))),paused=false,busy=false,cache={},charts=[],step="",device="",epoch="",lastView="";
 const events=name=>cache[name]?.events||[];
+function endStatus(value,schema=1){
+ if(schema===2&&!['completed','failed','interrupted'].includes(value))return "Unknown status";
+ let status=typeof value==="string"?value.trim().toLowerCase():value;
+ if(typeof status==="string"&&/^-?\d+$/.test(status))status=Number(status);
+ if(status==null||[0,"passed","success","completed"].includes(status))return "Completed";
+ // SIGINT and SIGTERM appear as negative subprocess codes or 128 + signal.
+ if(["interrupted","cancelled","canceled","aborted","sigint","sigterm",130,143,-2,-15].includes(status))return "Interrupted";
+ if(["failed","failure","error"].includes(status)||Number.isInteger(status))return "Failed";
+ return "Unknown status";
+}
+function runStatus(metrics,now=Date.now()){
+ const run=metrics.find(m=>m.kind==="run");
+ const schema=run&&"schema" in run?run.schema:1;
+ if(schema!==1&&schema!==2)return "Unsupported schema";
+ const end=metrics.findLast(m=>m.kind==="end");
+ if(end){
+  if(schema===2&&(end!==metrics.at(-1)||metrics.find(m=>m.kind==="end")!==end))return "Invalid end";
+  return endStatus(end.status,schema);
+ }
+ if(!metrics.length)return "Capture";
+ // Older standalone detection evaluations wrote just a run and a test result.
+ const last=metrics.at(-1);
+ if(schema===1&&metrics.length===2&&metrics[0].kind==="run"&&last.kind==="metric"&&last.split==="test"&&Number.isFinite(last.map50))return "Completed";
+ const timestamp=Date.parse(last.timestamp);
+ if(!Number.isFinite(timestamp))return "No end event";
+ return now-timestamp<30000?"In progress":"Possibly interrupted";
+}
+function runLabel(id){
+ const suffix=id.match(/-([a-f0-9]{8})(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i);
+ return suffix?esc(id.slice(0,suffix.index))+'<span class="uuid">'+esc(suffix[0])+'</span>':esc(id);
+}
 function historyList(){
- const matches=runs.filter(r=>r.id.toLowerCase().includes($("filter").value.toLowerCase()));
+ const filter=$("filter").value.toLowerCase();
  $("count").textContent=runs.length;
- $("runs").innerHTML=matches.map(r=>'<button class="'+(r.id===selected?"active":"")+'" data-run="'+esc(r.id)+'">'+esc(r.id)+'<small>'+[r.files["metrics.jsonl"]?'<span class="available">Metrics</span>':"",r.files["gpu.jsonl"]||r.files["telemetry.jsonl"]?"GPU":"",r.files["trace.jsonl"]?"Trace":""].filter(Boolean).join(" · ")+'</small></button>').join("")||'<p class="muted">No matching runs</p>';
+ $("runs").innerHTML=runs.map(r=>{
+  const status=r.end_status==null?"":endStatus(r.end_status,r.schema);
+  const flag=status&&status!=="Completed"?status:r.issue?"Schema warning":"";
+  if(!(r.id+" "+flag+" "+(r.role||"")).toLowerCase().includes(filter))return "";
+  const labels=[flag?'<span class="'+(flag==="Failed"?"failed":"warn")+'">'+flag+'</span>':"",r.role==="control"?"Control":"",r.files["metrics.jsonl"]?'<span class="available">Metrics</span>':"",r.files["gpu.jsonl"]||r.files["telemetry.jsonl"]?"GPU":"",r.files["trace.jsonl"]?"Trace":""];
+  return '<button class="'+(r.id===selected?"active":"")+'" data-run="'+esc(r.id)+'" title="'+esc(r.id)+'">'+runLabel(r.id)+'<small>'+labels.filter(Boolean).join(" · ")+'</small></button>';
+ }).join("")||'<p class="muted">No matching runs</p>';
 }
 async function get(path){
  const res=await fetch(path,{cache:"no-store"});
@@ -50,7 +87,8 @@ async function refresh(){
    cache[name]={...data,version:files[name]};
   }
   for(const file of Object.keys(cache))if(!files[file])delete cache[file];
-  const version=pick+JSON.stringify(files)+(Date.now()-Date.parse(events("metrics.jsonl").at(-1)?.timestamp)<30000);
+  const target=runs.find(r=>r.id===pick)?.control_for;
+  const version=JSON.stringify(runs.filter(r=>r.id===pick||r.control_for===pick||r.id===target))+runStatus(events("metrics.jsonl"));
   if(lastView!==version){
    const scrolls=Array.from($("content").querySelectorAll(".scroll"),el=>[el.scrollTop,el.scrollLeft]);
    lastView=version;render();
@@ -119,11 +157,13 @@ function plot({x,series,names,unit,digits,asTime,axis},i){
  el.onkeydown=e=>{if(["ArrowLeft","ArrowRight"].includes(e.key)){k=Math.max(0,Math.min(x.length-1,k+(e.key==="ArrowLeft"?-1:1)));show();e.preventDefault()}};
  el.onfocus=show;el.onpointerleave=el.onblur=()=>{tip.hidden=true;line.setAttribute("visibility","hidden")};
 }
-function training(metrics,estimate){
+function training(metrics,estimate,status){
  const rows=metrics.filter(m=>m.kind==="metric").map(m=>({
   ...m,samples_per_s:m.samples_per_s??(m.elapsed_s>0?m.samples/m.elapsed_s:null)
  }));
- if(!rows.length)return empty("Waiting for metrics","Charts appear when the first training or validation split finishes.");
+ if(!rows.length)return status==="In progress"?
+  empty("Waiting for metrics","Charts appear when the first training or validation split finishes."):
+  empty("No training metrics","Check Metrics for benchmark results or Run details for the run configuration.");
  const detector=rows.some(m=>Number.isFinite(m.map50))||metrics.some(m=>m.config?.model==="quality-grid");
  const epochs=[...new Set(rows.map(m=>m.epoch))].sort((a,b)=>a-b);
  const vals=rows.filter(m=>m.split==="val"||m.split==="validation");
@@ -270,6 +310,47 @@ function kernels(trace){
   return ['<details><summary>'+esc(k.operation||(k.name.length>68?k.name.slice(0,68)+"…":k.name))+'</summary><code>'+esc(k.name)+'</code></details>',k.graph_id?esc(k.graph_id)+" · "+esc(k.graph_node_id):"—",n,fmt((times[Math.floor((n-1)/2)]+times[Math.floor(n/2)])/2,3),fmt(times[Math.ceil(n*.95)-1],3),fmt(sum,2)];
  }))+'</section>';
 }
+function details(obj){
+ const value=v=>v&&typeof v==="object"?JSON.stringify(v):v;
+ return '<dl>'+Object.entries(obj).map(([k,v])=>'<dt>'+esc(k.replaceAll("_"," "))+'</dt><dd>'+esc(value(v))+'</dd>').join("")+'</dl>';
+}
+function provenance(run,raw){
+ const fw=run.framework||{},compiler=run.compiler,hw=run.hardware||{};
+ const repos=Object.entries(run.repos||{}).map(([name,r])=>[esc(name),'<code>'+esc(r.commit)+'</code>',r.dirty==null?"—":r.dirty?"Dirty":"Clean"]);
+ const deviceRows=(hw.gpus||[]).map(g=>[esc(g.index),esc(g.name),esc(g.uuid),fmt(g.vram_mib)]);
+ const {gpus,...system}=hw;
+ if(system.os&&typeof system.os==="object"){
+  const {name,kernel,wsl}=system.os;
+  Object.assign(system,{os:name,kernel,wsl});
+ }
+ const identity={schema:run.schema??"Legacy",role:run.role,run_id:run.run_id,seed:run.seed};
+ if(raw?.run_id&&raw.run_id!==selected)identity.recorded_id=raw.run_id;
+ if(run.resumed_from)identity.resumed_from=run.resumed_from;
+ if(run.binary_sha256)identity.binary_sha256=run.binary_sha256;
+ if(run.role==="control")Object.assign(identity,{control_for:run.control_for,source_sha256:run.source_sha256,traced:run.traced});
+ const dataset=typeof run.dataset==="object"&&run.dataset?run.dataset:{name:run.dataset};
+ return '<div class="grid two"><section>'+title("Run identity")+details(identity)+title("Dataset")+details(dataset)+'</section><section>'+title("Framework")+details(fw)+
+  title("Compiler",compiler?'<small class="'+(compiler.verified?"available":"warn")+'">'+(compiler.verified?"Binary verified":"Unverified")+'</small>':"")+
+  (compiler?details(compiler):'<p class="muted">No compiler recorded</p>')+'</section></div>'+
+  '<section class="provenance">'+title("Repository revisions")+(repos.length?table(["Repository","Commit","Tree"],repos):'<p class="muted">No revisions recorded</p>')+'</section>'+
+  '<section class="provenance">'+title("Hardware")+details(system)+(deviceRows.length?table(["GPU","Name","UUID","VRAM (MiB)"],deviceRows):"")+'</section>';
+}
+function controlsView(entry,linked,metrics){
+ const link=id=>'<a title="'+esc(id)+'" aria-label="'+esc(id)+'" href="?'+esc(new URLSearchParams({run:id,tab:"controls"}))+'">'+runLabel(id)+'</a>';
+ if(entry?.role==="control"){
+  const target=entry.control_for;
+  const parent=runs.some(r=>r.id===target)?link(target):esc(target)+" (not found)";
+  const points=metrics.filter(m=>m.kind==="point"&&m.phase!=="check");
+  return note("Control for "+parent)+(entry.excluded?note("Excluded · "+esc(entry.excluded),true):"")+
+   '<section>'+title("Control timings",'<small>Raw windows · ns</small>')+(points.length?table(["Case","Phase","Step","Rep","Pair","Order","Iterations","Elapsed","Call","Load"],points.map(m=>[esc(m.case),esc(m.phase),...[m.step,m.repetition,m.pair,m.position,m.iterations,m.elapsed_ns,m.call_ns,m.load_ns].map(n=>fmt(n,0))])):'<p class="muted">No timings recorded</p>')+'</section>';
+ }
+ if(!linked.length)return empty("No linked controls","Import an untraced timing run with this directory ID as its control_for target.");
+ const matched=linked.filter(r=>r.comparison);
+ const rows=matched.flatMap(r=>r.comparison.map(c=>[esc(c.case),c.field==="call_ns"?"Call":"Elapsed",fmt(c.iterations),fmt(c.count),fmt(c.target_ns/1000,3),fmt(c.control_ns/1000,3),fmt(c.overhead_pct,2)+"%",link(r.id)]));
+ const list=linked.map(r=>[link(r.id),esc(r.end_status??"No end"),r.excluded?'<span class="warn">'+esc(r.excluded)+'</span>':'<span class="available">Matched</span>']);
+ return '<section class="linked">'+title("Linked controls",'<small>'+matched.length+' of '+linked.length+' matched</small>')+table(["Run","Outcome","Comparison"],list)+'</section>'+
+  (rows.length?'<section class="provenance">'+title("Steady windows",'<small>Median duration · µs</small>')+table(["Case","Scope","Iterations","Pairs","Target","Control","Overhead","Control run"],rows)+'</section>'+note("Overhead is the median of 100 × (target / control − 1) across matched windows. Warmup and compilation are excluded. Open a control to inspect individual timings."):note("No comparable windows. Excluded runs remain available for inspection."));
+}
 function render(){
  charts=[];$("tip").hidden=true;
  if(!selected){
@@ -277,26 +358,38 @@ function render(){
   $("content").innerHTML=empty("Waiting for your first run","Start training with a run directory inside the watched folder. Spark will pick up metrics.jsonl, gpu.jsonl or trace.jsonl as soon as it appears.");
   return;
  }
- const metrics=events("metrics.jsonl"),run=metrics.find(m=>m.kind==="run")||{},end=metrics.find(m=>m.kind==="end"),cfg=run.config||{},estimate=metrics.find(m=>m.kind==="estimate"),latest=metrics.filter(m=>m.epoch).at(-1);
- const recent=Date.now()-Date.parse(metrics.at(-1)?.timestamp)<30000;
- const status=end||metrics.some(m=>m.split==="test"&&Number.isFinite(m.map50))?"Completed":run.timestamp?(recent?"In progress":"No end event"):"Capture";
+ const metrics=events("metrics.jsonl"),info=cache["metrics.jsonl"]||{},raw=metrics.find(m=>m.kind==="run");
+ const unsupported=info.unsupported||(raw&&"schema" in raw&&![1,2].includes(raw.schema));
+ const invalid=unsupported||info.issues?.length,run=invalid?{}:info.header||raw||{};
+ const end=metrics.findLast(m=>m.kind==="end"),cfg=run.config||{},estimate=metrics.find(m=>m.kind==="estimate"),latest=metrics.findLast(m=>m.epoch!=null||m.step!=null);
+ const entry=runs.find(r=>r.id===selected),linked=runs.filter(r=>r.control_for===selected);
+ let status=runStatus(metrics);
+ if(unsupported)status="Unsupported schema";
+ else if(invalid&&status==="Completed")status="Invalid run";
+ const badge=status==="Completed"?"":status==="Failed"?"failed":"wait";
  const current=metrics.filter(m=>m.kind==="metric").at(-1);
- const size=current?.size??cfg.image_size??cfg.size,batch=current?.batch??cfg.batch_size??cfg.batch;
+ const size=current?.image_size??current?.size??cfg.image_size??cfg.size,batch=current?.batch_size??current?.batch??cfg.batch_size??cfg.batch;
  const lr=metrics.filter(m=>m.split==="train").at(-1)?.lr??(cfg.schedule?null:cfg.lr);
- const meta=[cfg.model,size?size+" × "+size:null,cfg.precision,batch?"Batch "+batch:null,cfg.mode,latest?"Epoch "+latest.epoch+(run.epochs?" / "+run.epochs:""):null,latest?"Step "+latest.step:null,Number.isFinite(lr)?"LR "+fmt(lr,8):null,end?time(end.elapsed_s):null];
- $("heading").innerHTML='<h3>'+esc(cfg.dataset||"Local run")+'</h3><div class="row"><h1>'+esc(selected)+'</h1><span class="badge '+(status==="Completed"?"":"wait")+'">'+status+'</span></div><p>'+meta.filter(Boolean).map(esc).join(" &nbsp; · &nbsp; ")+'</p>';
- $("tabs").innerHTML=[0,4,1,2,3].map(i=>'<button data-tab="'+i+'" class="'+(tab===i?"active":"")+'">'+tabs[i]+'</button>').join("");
+ const outcome=status==="Possibly interrupted"?"No end event or updates in the last 30 seconds":end&&status!=="Completed"?end.reason||"End status: "+(end.status??"missing"):null;
+ const fw=run.framework,framework=[fw?.name,fw?.version,fw?.mode,fw?.compile_mode].filter(Boolean).join(" ");
+ const dataset=run.schema===2?run.dataset?.name:run.dataset?.name??run.dataset??cfg.dataset;
+ const meta=[cfg.model,size?size+" × "+size:null,cfg.precision,batch?"Batch "+batch:null,framework||cfg.mode,latest?.epoch!=null?"Epoch "+latest.epoch+(run.epochs?" / "+run.epochs:""):null,latest?.step!=null?"Step "+latest.step:null,Number.isFinite(lr)?"LR "+fmt(lr,8):null,Number.isFinite(end?.elapsed_s)?time(end.elapsed_s):null,outcome];
+ $("heading").innerHTML='<h3>'+esc([run.role,dataset].filter(Boolean).join(" · ")||"Local run")+'</h3><div class="row"><h1 title="'+esc(selected)+'">'+runLabel(selected)+'</h1><span class="badge '+badge+'">'+status+'</span></div><p>'+(unsupported?"":meta.filter(Boolean).map(esc).join(" &nbsp; · &nbsp; "))+'</p>';
+ $("tabs").innerHTML=[0,4,1,2,5,3].map(i=>'<button data-tab="'+i+'" class="'+(tab===i?"active":"")+'">'+tabs[i]+(i===5&&linked.length?" · "+linked.length:"")+'</button>').join("");
  const skipped=Object.values(cache).reduce((a,c)=>a+c.skipped,0);
  let body=skipped?note(skipped+" malformed records skipped",true):"";
- if(tab===0)body+=training(metrics,estimate);
- if(tab===4)body+=metricExplorer(metrics,events("diagnostics.jsonl"));
+ if(invalid)body+=note((info.issues||["Unsupported schema: "+raw.schema]).slice(0,5).map(esc).join(" · "),true);
+ if(invalid&&[0,3,4].includes(tab))body+='<section class="event-table">'+title("Raw metrics events")+'<pre>'+esc(metrics.map(m=>JSON.stringify(m)).join("\n"))+'</pre></section>';
+ else if(tab===0)body+=training(metrics,estimate,status);
+ else if(tab===4)body+=metricExplorer(metrics,events("diagnostics.jsonl"));
+ if(tab===5)body+=controlsView(entry,linked,metrics);
  if(tab===1)body+=gpu(cache["gpu.jsonl"]?.events||events("telemetry.jsonl"),run.timestamp,end?.timestamp);
  if(tab===2)body+=kernels(events("trace.jsonl"));
- if(tab===3){
-  const details=obj=>'<dl>'+Object.entries(obj).map(([k,v])=>'<dt>'+esc(k.replaceAll("_"," "))+'</dt><dd>'+esc(Array.isArray(v)?v.join(", "):v)+'</dd>').join("")+'</dl>';
+ if(tab===3&&!invalid){
+  if(raw)body+=provenance(run,raw);
   const cp=metrics.filter(m=>m.kind==="checkpoint");
   const map=cp.some(c=>Number.isFinite(c.map50));
-  body+='<div class="grid two"><section>'+title("Configuration")+details(cfg)+'</section><section>'+title("Lifecycle")+details({started:run.timestamp,ended:end?.timestamp,resumed_epoch:run.resumed_epoch,starting_step:run.step,startup:time(run.startup_s),elapsed:time(end?.elapsed_s)})+title("Checkpoints")+(cp.length?table(["Epoch","Step",map?"mAP50":"Save time"],cp.map(c=>[fmt(c.epoch),fmt(c.step),map?pct(c.map50):time(c.elapsed_s)])):'<p class="muted">No checkpoint events</p>')+(estimate?title("OI-20 projection")+details(estimate):"")+'</section></div>';
+  body+='<div class="grid two"><section>'+title("Configuration")+details(cfg)+'</section><section>'+title("Lifecycle")+details({started:run.timestamp,ended:end?.timestamp,status:end?.status,exit_code:end?.exit_code,signal:end?.signal,reason:end?.reason,resumed_epoch:run.epoch??run.resumed_epoch,starting_step:run.step,startup:time(run.startup_s),elapsed:time(end?.elapsed_s)})+title("Checkpoints")+(cp.length?table(["Epoch","Step",map?"mAP50":"Save time"],cp.map(c=>[fmt(c.epoch),fmt(c.step),map?pct(c.map50):time(c.elapsed_s)])):'<p class="muted">No checkpoint events</p>')+(estimate?title("OI-20 projection")+details(estimate):"")+'</section></div>';
  }
  $("content").innerHTML=body;
  charts.forEach(plot);

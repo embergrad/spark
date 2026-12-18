@@ -34,6 +34,8 @@ main{padding:30px clamp(18px,3vw,54px) 50px;max-width:1750px;width:100%;margin:a
 #heading p{color:var(--sub);font-size:13px}
 .badge{color:var(--lime);padding:4px 10px;font-size:12px;background:#25321f;border-radius:20px;white-space:nowrap}
 .badge.wait{background:#3b2e20;color:var(--amber)}
+.badge.failed{background:#422329}
+.failed{color:#ff9e9e}
 nav{gap:26px;margin:18px 0 22px;border-bottom:1px solid var(--line);overflow-x:auto}
 nav button{padding:11px 1px;border:none;border-bottom:2px solid transparent;border-radius:0;color:var(--sub);background:none;white-space:nowrap}
 nav button.active{color:var(--ink);border-color:var(--lime)}
@@ -62,7 +64,7 @@ tbody tr:hover{background:#20242a}
 .empty{padding:46px 16px;text-align:center;border:1px dashed #3d4249;border-radius:10px;margin-top:16px}
 .empty p{color:var(--sub);max-width:480px;margin:9px auto 0}
 code{font-size:12px;overflow-wrap:anywhere;color:var(--blue)}
-dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:12px 30px}
+dl{display:grid;grid-template-columns:fit-content(45%) minmax(0,1fr);gap:12px 30px}
 dt{color:var(--sub)}dd{margin:0;text-align:right;overflow-wrap:anywhere}
 strong{font-weight:600}
 @media(max-width:1120px){#layout{grid-template-columns:193px minmax(0,1fr)}aside{padding:24px 10px}main{padding:24px 18px}.grid{gap:10px}section{padding:14px}}
@@ -70,6 +72,20 @@ strong{font-weight:600}
 @media(max-width:740px){.grid,.grid.two{grid-template-columns:minmax(0,1fr)}header{padding:0 14px;gap:8px;height:60px}.crumb{display:none}.brand{font-size:20px}#pause{padding:5px 8px}main{padding:18px 14px}nav{gap:19px}section{padding:17px}h1{font-size:24px}}
 
 .available{color:var(--lime)}
+.provenance{margin-top:15px}
+.uuid{display:inline-block;vertical-align:bottom;white-space:nowrap;max-width:10ch;text-overflow:ellipsis;overflow:hidden;font-family:monospace;font-weight:400}
+h1 .uuid{font-size:.68em;letter-spacing:0;color:var(--sub);vertical-align:middle}
+main a{color:var(--blue);overflow-wrap:anywhere;text-underline-offset:3px}
+td a{display:inline-block;white-space:normal;max-width:clamp(220px,34vw,480px);vertical-align:middle}
+#heading p,.note,dt{overflow-wrap:anywhere}
+@media(max-width:600px){
+ .linked thead{display:none}
+ .linked tr{display:grid;grid-template-columns:1fr auto;border-bottom:1px solid var(--line);padding:9px 0;gap:5px}
+ .linked td{padding:0;border:0;text-align:left;white-space:normal}
+ .linked td:last-child{grid-column:1/-1}
+ .linked tr:last-child{border:none}
+ nav{gap:14px;font-size:13px}
+}
 .metric-controls{justify-content:flex-start;gap:20px}
 .metric-controls select,.event-table select{margin-left:7px;max-width:min(65vw,360px);font-size:14px}
 .metric-explorer .scroll{max-height:264px}

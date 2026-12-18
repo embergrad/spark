@@ -21,8 +21,14 @@ logs here. A run link uses `?run=folder-name`. The open tab checks for
 changes every three seconds. Pause updates to inspect a point with the
 pointer or focus a chart and use the arrow keys. A link opened before
 the run starts waits for that directory. Append `&tab=gpu` to open GPU
-telemetry directly. The in-progress badge means metrics arrived in the
-last 30 seconds without an end event. It does not check process health.
+telemetry directly.
+
+Search run history for `failed` or `interrupted` to find recorded failures
+and interruptions. The last `end` event takes priority over test scores.
+Legacy ends without a status and standalone detection test results count
+as completed. Without an end, the badge changes from **In progress** to
+**Possibly interrupted** after 30 seconds without metrics. This checks
+timestamps, not process health. A trace or GPU log alone is a **Capture**.
 
 For live Ember detection runs, start the server as above, export
 `SPARK_ROOT` pointing to this checkout and run Ember's
@@ -50,7 +56,19 @@ files without modifying training state.
   outside training. Missing readings leave gaps.
 - **Kernels** groups a short trace by operation, graph node and kernel,
   with a step selector and unassigned-kernel counts.
-- **Run details** includes dataset identity, resume state and checkpoint costs.
+- **Run details** shows repository revisions, framework, compiler evidence,
+  hardware, dataset, seed, resume state, outcome and checkpoint costs.
+- **Controls** links untraced timings to their target and compares matched
+  steady windows. Open `?run=group%2Frun&tab=controls` to inspect a group member.
+
+New producers should use the [v2 run format](dashboard/RUN_SCHEMA.md).
+The dashboard still reads unversioned and v1 logs in place. It shows schema
+warnings and raw events for unsupported versions or invalid v2 records.
+After timing, import an untraced run from outside the watched root:
+
+```sh
+python3 dashboard/import_control.py timings.jsonl --runs ~/dev/data/openimages/runs --control-for "$TARGET_ID"
+```
 
 The dashboard reads changed files in full. Keep traces short and keep the
 server local. The [roadmap](ROADMAP.md) pauses the OI-20 experiment for
