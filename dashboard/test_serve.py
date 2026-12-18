@@ -3,7 +3,8 @@
 import tempfile
 import unittest
 from pathlib import Path
-from serve import records, scan
+
+from serve import history, records, scan
 
 
 class DashboardTests(unittest.TestCase):
@@ -34,10 +35,13 @@ class DashboardTests(unittest.TestCase):
         data = records(p)
         self.assertEqual(data, {"events": [{"kind": "run"}], "skipped": 1})
         previous = scan(self.root)
+        self.assertIsNone(history(self.root, previous)[0]["end_status"])
         with p.open("a") as f:
-            f.write('"end"}\n')
-        self.assertNotEqual(scan(self.root), previous)
-        self.assertEqual(records(p)["events"][-1], {"kind": "end"})
+            f.write('"end","status":1}\n')
+        updated = scan(self.root)
+        self.assertNotEqual(updated, previous)
+        self.assertEqual(records(p)["events"][-1], {"kind": "end", "status": 1})
+        self.assertEqual(history(self.root, updated)[0]["end_status"], 1)
 
     def test_excludes_checkpoints_and_links(self):
         (self.run / "last.npz").touch()

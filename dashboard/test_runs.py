@@ -1,0 +1,248 @@
+"""Run format, import and cross-run comparison contracts."""
+
+import hashlib
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from import_control import import_control
+from run_schema import read_run
+from serve import history, records, scan
+
+TARGET = "group/adam-700a3253-c785-493a-a141-45790266ca28"
+STAMP = "2026-12-18T12:00:00Z"
+
+
+def example():
+    run = {
+        "kind": "run",
+        "timestamp": STAMP,
+        "schema": 2,
+        "role": "candidate",
+        "run_id": TARGET,
+        "repos": {
+            "nico-byte/spark": {"commit": "a" * 40, "dirty": False},
+            "nico-byte/ember": {"commit": "b" * 40, "dirty": False},
+        },
+        "framework": {"name": "ember", "mode": "graph", "version": "0.5.2"},
+        "compiler": {
+            "name": "Mojo",
+            "version": "1.2.0+ember.5",
+            "verified": True,
+            "version_output": "Mojo 1.2.0+ember.5",
+            "binary_sha256": "a" * 64,
+        },
+        "hardware": {
+            "os": "Linux WSL2",
+            "driver": "621.40",
+            "cuda_runtime": "13.3",
+            "cuda_toolkit": "13.3",
+            "gpus": [{"name": "Example GPU", "uuid": "GPU-example", "index": 0, "vram_mib": 16384}],
+        },
+        "seed": 0,
+        "dataset": None,
+        "config": {"model": "Adam", "warmup": 8, "synchronization": "before and after"},
+    }
+    points = [
+        {
+            "kind": "point",
+            "timestamp": STAMP,
+            "case": "adam-fp32",
+            "phase": "steady",
+            "pair": i,
+            "position": 1,
+            "step": 17,
+            "iterations": 512,
+            "repetition": i,
+            "elapsed_ns": ns,
+        }
+        for i, ns in enumerate([12000, 20000, 45000], 1)
+    ]
+    return [
+        run,
+        *points,
+        {
+            "kind": "end",
+            "status": "completed",
+            "elapsed_s": 1.2,
+            "timestamp": "2026-12-18T12:00:01.2+00:00",
+        },
+    ]
+
+
+def write(path, events):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(json.dumps(e) + "\n" for e in events))
+
+
+class SchemaTests(unittest.TestCase):
+    def test_strict_v2(self):
+        events = example()
+        data = {"events": events, "skipped": 0}
+        self.assertFalse(read_run(TARGET, data)["issues"])
+        self.assertTrue(read_run("renamed", data)["issues"])
+        self.assertFalse(read_run(TARGET, {**data, "events": events[:-1]})["issues"])
+        for status in (None, "passed", "0", 0, "Completed", "unknown"):
+            events[-1]["status"] = status
+            self.assertIn("Invalid or missing end status", read_run(TARGET, data)["issues"])
+        for field, bad in (
+            ("seed", True),
+            ("timestamp", "2026-12-18"),
+            ("repos", {"x/y": {"commit": "abc", "dirty": False}}),
+            ("compiler", {"verified": True}),
+            ("hardware", {"os": "Linux"}),
+            ("dataset", "example"),
+            ("framework", {"name": "pytorch", "version": "2.15.0", "mode": "compiled"}),
+        ):
+            rows = example()
+            rows[0][field] = bad
+            self.assertTrue(read_run(TARGET, {**data, "events": rows})["issues"], field)
+        events[0]["schema"] = 3
+        self.assertTrue(read_run(TARGET, data)["unsupported"])
+
+    def test_optimizer_check_is_not_a_timed_repetition(self):
+        events = example()
+        os = {"name": "Ubuntu", "kernel": "6.18", "wsl": True}
+        events[0]["hardware"].update(os=os, cpu="Example CPU", cuda_runtime=None)
+        events[0]["config"].update(arm="repeat", workload_source={"commit": "c" * 40, "dirty": True})
+        events[0].update(role="baseline", seed=None)
+        check = dict(events[1], phase="check", checked_values=32, max_abs_error=0)
+        for key in ("elapsed_ns", "repetition", "iterations"):
+            del check[key]
+        events.insert(-1, check)
+        data = {"events": events, "skipped": 0}
+        self.assertFalse(read_run(TARGET, data)["issues"])
+        os["wsl"] = "false"
+        self.assertTrue(read_run(TARGET, data)["issues"])
+        os["wsl"] = False
+        del events[1]["repetition"]
+        self.assertIn("Invalid point identity on event 2", read_run(TARGET, data)["issues"])
+
+    def test_legacy_precedence_and_conflicting_metrics(self):
+        header = {
+            "kind": "run",
+            "run_id": "leaf",
+            "seed": 0,
+            "config": {"seed": 42, "batch": 8, "size": 64, "sdk": "1.2.0"},
+        }
+        metric = {"kind": "metric", "backend": "torch", "version": "2.15.0+cu132", "mode": "compile"}
+        events = [header, metric]
+        for schema in (None, 1):
+            if schema:
+                header["schema"] = schema
+            result = read_run("g/leaf", {"events": events})["header"]
+            self.assertEqual((result["run_id"], result["seed"]), ("g/leaf", 0))
+            self.assertEqual((result["config"]["batch_size"], result["config"]["image_size"]), (8, 64))
+            self.assertEqual(result["framework"]["version"], metric["version"])
+            self.assertFalse(result["compiler"]["verified"])
+            self.assertNotIn("batch_size", header["config"])
+        events.append({**metric, "version": "2.14.0"})
+        self.assertIsNone(read_run("g/leaf", {"events": events})["header"]["framework"]["version"])
+
+
+class ControlTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name) / "runs"
+        self.source = Path(tmp.name) / "raw.jsonl"
+        self.target = self.root / TARGET / "metrics.jsonl"
+        write(self.target, example())
+        self.control = example()
+        self.control[0].update(traced=False)
+        for point, ns in zip(self.control[1:-1], [10000, 20000, 30000], strict=True):
+            point.update(position=2, elapsed_ns=ns)
+
+    def ingest(self, target=TARGET):
+        write(self.source, self.control)
+        key = import_control(self.root, self.source, target)
+        return next(e for e in history(self.root, scan(self.root)) if e["id"] == key)
+
+    def test_import_is_idempotent_and_preserves_pairs(self):
+        original = self.target.read_bytes()
+        entry = self.ingest()
+        self.assertEqual(self.ingest(), entry)
+        self.assertEqual(len(scan(self.root)), 2)
+        self.assertEqual(self.target.read_bytes(), original)
+        result = records(self.root / entry["id"] / "metrics.jsonl")["events"]
+        self.assertEqual(result[0]["source_sha256"], hashlib.sha256(self.source.read_bytes()).hexdigest())
+        self.assertEqual(result[1:], self.control[1:])
+        row = entry["comparison"][0]
+        self.assertEqual((row["count"], row["target_ns"], row["control_ns"]), (3, 20000, 20000))
+        self.assertAlmostEqual(row["overhead_pct"], 20)  # median of 20%, 0%, 50%
+        self.assertIn("excluded", self.ingest("absent"))
+
+    def test_device_sums_are_not_wall_times(self):
+        events = example()
+        for point in events[1:-1]:
+            point["device_sum_ns"] = point.pop("elapsed_ns")
+        write(self.target, events)
+        entry = self.ingest()
+        self.assertEqual(entry["control_for"], TARGET)
+        self.assertIn("GPU", entry["excluded"])
+        self.assertNotIn("comparison", entry)
+
+    def test_reject_bad_input_without_publishing(self):
+        for target in ("../escape", "/absolute", "one/two/three", ".hidden", "g/.."):
+            with self.assertRaises(ValueError):
+                self.ingest(target)
+        self.control[1]["traced"] = True
+        with self.assertRaises(ValueError):
+            self.ingest()
+        self.control.pop()
+        with self.assertRaises(ValueError):
+            self.ingest()
+        self.assertEqual(list(scan(self.root)), [TARGET])
+
+    def test_excluded_controls_remain_visible(self):
+        for index, field, value in [
+            (0, "seed", 37),
+            (1, "step", 99),
+            (1, "phase", "warmup"),
+            (1, "iterations", 12),
+            (-1, "status", "interrupted"),
+            (-1, "status", "failed"),
+        ]:
+            previous = self.control[index][field]
+            self.control[index][field] = value
+            entry = self.ingest()
+            self.assertEqual(entry["control_for"], TARGET)
+            self.assertIn("excluded", entry)
+            self.assertNotIn("comparison", entry)
+            self.control[index][field] = previous
+
+    def test_native_steps_preserve_scope(self):
+        metadata = self.source.with_name("metadata.jsonl")
+        write(metadata, [self.control[0], self.control[-1]])
+        write(self.source, [{"step": 49, "load_ns": 0, "call_ns": 3401}])
+        key = import_control(self.root, self.source, TARGET, metadata)
+        point = records(self.root / key / "metrics.jsonl")["events"][1]
+        self.assertNotIn("elapsed_ns", point)
+        self.assertEqual((point["load_ns"], point["call_ns"]), (0, 3401))
+        self.assertEqual(point["timestamp"], self.control[-1]["timestamp"])
+        self.assertEqual(point["timestamp_basis"], "window_end")
+
+    def test_links_recheck_provenance_and_target_state(self):
+        entry = self.ingest()
+        target = example()
+        target[0]["hardware"]["gpus"][0]["uuid"] = "GPU-other"
+        write(self.target, target)
+        self.assertEqual(self.ingest()["excluded"], "Different hardware")
+        target = example()
+        target[-1]["status"] = "failed"
+        write(self.target, target)
+        self.assertIn("excluded", self.ingest())
+        write(self.target, example())
+        (self.root / entry["id"] / "trace.jsonl").touch()
+        self.assertEqual(self.ingest()["excluded"], "Trace present on control")
+
+    def test_duplicate_source_is_not_counted_twice(self):
+        first = self.ingest()
+        duplicate = "copy-96a31677-4332-457b-be03-74421022d102"
+        events = records(self.root / first["id"] / "metrics.jsonl")["events"]
+        events[0]["run_id"] = duplicate
+        write(self.root / duplicate / "metrics.jsonl", events)
+        entries = history(self.root, scan(self.root))
+        self.assertEqual(sum("comparison" in entry for entry in entries), 1)
+        self.assertEqual(sum(entry.get("excluded") == "Duplicate source" for entry in entries), 1)

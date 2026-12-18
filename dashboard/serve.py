@@ -1,11 +1,19 @@
 """Read-only Spark dashboard for local experiment directories."""
 
 import argparse
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import math
+from functools import lru_cache
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
+
+if __package__:
+    from .controls import compare
+    from .run_schema import read_run
+else:
+    from controls import compare
+    from run_schema import read_run
 
 FILES = ("metrics.jsonl", "gpu.jsonl", "telemetry.jsonl", "trace.jsonl", "diagnostics.jsonl")
 STATIC = {
@@ -55,12 +63,74 @@ def records(path):
             try:
                 event = json.loads(line, parse_constant=number, parse_float=number)
                 if not isinstance(event, dict):
-                    raise ValueError()
+                    raise TypeError()
                 events.append(event)
-            except (ValueError, RecursionError):
+            except (TypeError, ValueError, RecursionError):
                 if line.endswith(b"\n"):
                     skipped += 1
     return {"events": events, "skipped": skipped}
+
+
+@lru_cache(maxsize=1024)
+def summary(root, key, version):
+    """Cache the index by metrics file version, never by telemetry updates."""
+    data = records(root / key / "metrics.jsonl")
+    events = data["events"]
+    info = read_run(key, data)
+    header = info.get("header", {})
+    end = next((e for e in reversed(events) if e.get("kind") == "end"), {})
+    entry = {"end_status": end.get("status")}
+    if info.get("issues"):
+        entry["issue"] = info["issues"][0]
+    if info.get("unsupported"):
+        entry["end_status"] = None
+    if header.get("schema") != 2:
+        return entry, None
+    entry.update(schema=2, role=header.get("role"))
+    if entry["role"] == "control" and isinstance(header.get("control_for"), str):
+        entry["control_for"] = header["control_for"]
+    points = []
+    if not entry.get("issue") and entry["end_status"] == "completed":
+        points = [e for e in events if e.get("kind") == "point"]
+    return entry, (header, points)
+
+
+def history(root, runs):
+    entries, measurements = {}, {}
+    for key, files in runs.items():
+        entry = entries[key] = {"id": key, "files": files}
+        if "metrics.jsonl" not in files:
+            continue
+        try:
+            fields, points = summary(root, key, files["metrics.jsonl"])
+        except OSError:
+            continue
+        entry.update(fields)
+        if points:
+            measurements[key] = points
+    seen = set()
+    for key in sorted(measurements):
+        entry = entries[key]
+        if "control_for" not in entry:
+            continue
+        target = entry["control_for"]
+        if entry.get("issue") or "trace.jsonl" in entry["files"]:
+            entry["excluded"] = entry.get("issue") or "Trace present on control"
+            continue
+        identity = (target, measurements[key][0]["source_sha256"].lower())
+        if identity in seen:
+            entry["excluded"] = "Duplicate source"
+            continue
+        seen.add(identity)
+        if target not in measurements or entries[target].get("role") == "control":
+            entry["excluded"] = "No matching v2 target"
+        elif entry["end_status"] != "completed":
+            entry["excluded"] = "Control did not complete"
+        elif entries[target].get("issue") or entries[target]["end_status"] != "completed":
+            entry["excluded"] = "Target invalid or incomplete"
+        else:
+            entry.update(compare(measurements[target], measurements[key]))
+    return list(entries.values())
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -93,7 +163,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             runs = scan(self.server.runs)
             if url.path == "/api/runs":
-                data = [{"id": key, "files": files} for key, files in runs.items()]
+                data = history(self.server.runs, runs)
                 data.sort(
                     key=lambda entry: max(
                         int(v.split("-")[1]) for v in entry["files"].values()
@@ -108,6 +178,8 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_error(404)
                     return
                 data = records(self.server.runs / key / name)
+                if name == "metrics.jsonl":
+                    data.update(read_run(key, data))
             else:
                 self.send_error(404)
                 return
