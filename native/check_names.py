@@ -1,6 +1,7 @@
 """Exercise the label ABI with real CUPTI launches, independently of Ember."""
 
 import ctypes as c
+import multiprocessing
 import os
 import tempfile
 from pathlib import Path
@@ -13,7 +14,7 @@ def check(status):
         raise RuntimeError(f"Native call failed with status {status}")
 
 
-def run(collector, trace):
+def run(collector, trace, *, builtins=False):
     cuda = c.CDLL("libcuda.so.1")
     ctx, module, kernel = (c.c_void_p() for _ in range(3))
     check(cuda.cuInit(0))
@@ -24,22 +25,38 @@ def run(collector, trace):
     check(cuda.cuModuleGetFunction(c.byref(kernel), module, b"tiny"))
 
     os.environ["SPARK_TRACE"] = str(trace)
+    spark = c.CDLL(str(collector))
+    spark.spark_push.argtypes = [c.c_uint64]
+    if builtins:
+        os.environ.pop("SPARK_NAMES", None)
+        check(spark.spark_start())
+        expected = [(14, "adam"), (15, "rmsprop"), (16, "adagrad"), (999, None)]
+    else:
+        expected = registered_names(spark)
+
+    for operation, _ in expected:
+        check(spark.spark_push(operation))
+        check(cuda.cuLaunchKernel(kernel, 1, 1, 1, 1, 1, 1, 0, None, None, None))
+        check(spark.spark_pop())
+    check(cuda.cuCtxSynchronize())
+    check(spark.spark_stop())
+    check(cuda.cuModuleUnload(module))
+    check(cuda.cuDevicePrimaryCtxRelease_v2(0))
+    events, _ = read_trace(trace)
+    actual = [(k["external_id"], k["operation"]) for k in events]
+    assert actual == expected, actual
+
+
+def registered_names(spark):
     # This explicit ID is the default hash of compile.occupied.
     os.environ["SPARK_NAMES"] = "1074507996=manual,3=graph_replay"
-    spark = c.CDLL(str(collector))
     register = spark.spark_register_name
     register.argtypes = [c.c_char_p, c.c_uint64]
     register.restype = c.c_uint64
-    spark.spark_push.argtypes = [c.c_uint64]
 
     def name(label):
         value = label.encode()
         return register(value, len(value))
-
-    def launch(operation):
-        check(spark.spark_push(operation))
-        check(cuda.cuLaunchKernel(kernel, 1, 1, 1, 1, 1, 1, 0, None, None, None))
-        check(spark.spark_pop())
 
     for invalid in [
         b"",
@@ -64,27 +81,28 @@ def run(collector, trace):
     # Distinct names with the same 30-bit hash, including a repeated lookup.
     assert name("compile.fnadi4o6") == 1598644453
     assert name("compile.fn-ecyyzb") == name("compile.fn-ecyyzb") == 1598644454
-    expected = [
+    return [
         (1074507996, "manual"),
         (first, "compile.occupied"),
         (late, special),
         (3, "graph_replay"),
     ]
-    for operation, _ in expected:
-        launch(operation)
-    check(cuda.cuCtxSynchronize())
-    check(spark.spark_stop())
-    check(cuda.cuModuleUnload(module))
-    check(cuda.cuDevicePrimaryCtxRelease_v2(0))
-    events, _ = read_trace(trace)
-    assert [(k["external_id"], k["operation"]) for k in events] == expected
-    print(
-        "Verified 4 labeled kernels, early and late registration, collisions and UTF-8"
-    )
 
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
-        run(
-            Path(__file__).resolve().with_name("libspark.so"), Path(tmp) / "trace.jsonl"
+        collector = Path(__file__).resolve().with_name("libspark.so")
+        # SPARK_NAMES replaces the defaults. Each session needs its own process.
+        probe = multiprocessing.get_context("spawn").Process(
+            target=run,
+            args=(collector, Path(tmp) / "builtins.jsonl"),
+            kwargs={"builtins": True},
+        )
+        probe.start()
+        probe.join()
+        if probe.exitcode:
+            raise SystemExit(probe.exitcode)
+        run(collector, Path(tmp) / "trace.jsonl")
+        print(
+            "Verified optimizer labels, unknown IDs, registration, collisions and UTF-8"
         )

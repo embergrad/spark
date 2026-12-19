@@ -55,9 +55,9 @@ instrumented dispatches can run during warmup or graph capture.
 
 The built-in labels are 1 for matmul_into, 2 for relu_, 3 for graph_replay,
 5 for backward, 6 for mse, 7 for sgd, 8–11 for convolution and pooling,
-12 for clip_grad_norm_, 13 for clip_grad_value_, 14 for adam and 15 for rmsprop.
-Setting `SPARK_NAMES` replaces
-this table. Set `SPARK_NAMES=1=matmul_into,2=relu_,3=graph_replay` to map positive
+12 for clip_grad_norm_, 13 for clip_grad_value_, 14 for adam, 15 for rmsprop
+and 16 for adagrad. Setting `SPARK_NAMES` replaces this table.
+Set `SPARK_NAMES=1=matmul_into,2=relu_,3=graph_replay` to map positive
 integer IDs to simple ASCII names without commas. Use `SPARK_TRACE`
 to select a writable file. By default the collector overwrites
 `spark.jsonl` in the current directory. Use a separate file for each run.
@@ -84,9 +84,9 @@ when registration order may differ. Use IDs below 2³⁰ for manual ranges.
 If a later change to `SPARK_NAMES` claims a registered ID, session startup fails.
 
 After building the collector, run `python3 native/check_names.py` on an
-NVIDIA GPU with compute capability 8.0 or newer to check CUDA launches,
-name collisions, UTF-8 and JSON escaping. Rebuild instrumented targets in
-new directories whenever the linked collector changes.
+NVIDIA GPU with compute capability 8.0 or newer to check built-in optimizer
+labels, unknown IDs, name collisions, UTF-8 and JSON escaping on CUDA launches.
+Rebuild instrumented targets in new directories whenever the linked collector changes.
 
 ## Read the trace
 
