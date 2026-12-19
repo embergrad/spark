@@ -120,7 +120,7 @@ bool read_names(Names& names) {
         names = {{1, "matmul_into"}, {2, "relu_"}, {3, "graph_replay"}, {5, "backward"}, {6, "mse"}, {7, "sgd"},
                  {8, "conv2d"}, {9, "conv2d_backward"},
                  {10, "max_pool2d"}, {11, "max_pool2d_backward"},
-                 {12, "clip_grad_norm_"}, {13, "clip_grad_value_"}, {14, "adam"}};
+                 {12, "clip_grad_norm_"}, {13, "clip_grad_value_"}, {14, "adam"}, {15, "rmsprop"}};
     }
     return true;
 }

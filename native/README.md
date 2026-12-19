@@ -55,7 +55,7 @@ instrumented dispatches can run during warmup or graph capture.
 
 The built-in labels are 1 for matmul_into, 2 for relu_, 3 for graph_replay,
 5 for backward, 6 for mse, 7 for sgd, 8–11 for convolution and pooling,
-12 for clip_grad_norm_, 13 for clip_grad_value_ and 14 for adam.
+12 for clip_grad_norm_, 13 for clip_grad_value_, 14 for adam and 15 for rmsprop.
 Setting `SPARK_NAMES` replaces
 this table. Set `SPARK_NAMES=1=matmul_into,2=relu_,3=graph_replay` to map positive
 integer IDs to simple ASCII names without commas. Use `SPARK_TRACE`
