@@ -121,7 +121,8 @@ bool read_names(Names& names) {
                  {8, "conv2d"}, {9, "conv2d_backward"},
                  {10, "max_pool2d"}, {11, "max_pool2d_backward"},
                  {12, "clip_grad_norm_"}, {13, "clip_grad_value_"},
-                 {14, "adam"}, {15, "rmsprop"}, {16, "adagrad"}};
+                 {14, "adam"}, {15, "rmsprop"}, {16, "adagrad"},
+                 {17, "lr_scheduler"}};
     }
     return true;
 }

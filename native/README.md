@@ -5,9 +5,9 @@ See [matched step comparisons](TRACE_COMPARISON.md) for the CPU-only analysis to
 To measure host and device transfers alongside kernel activity, see [optional memcpy sidecars](MEMCPY.md).
 
 Spark records individual CUDA kernel executions with CUPTI Activity.
-This prototype was tested in WSL2 on a GeForce RTX 5060 Ti using the
-CUDA 13.3 toolkit, GCC, stock Mojo 1.2.0 and Python 3. It reads
-`CUpti_ActivityKernel12` and needs matching CUPTI headers and library.
+The collector builds with GCC independently of Mojo. The WSL2 examples
+use a GeForce RTX 5060 Ti, the CUDA 13.3 toolkit and Python 3. The collector
+reads `CUpti_ActivityKernel12` and needs matching CUPTI headers and library.
 It does not request hardware counters. The CUDA driver must allow
 activity tracing.
 
@@ -28,8 +28,29 @@ Omit `--ember-iterations` for generic integrity checks. With that option
 the validator additionally expects one eager matrix multiplication, one
 eager ReLU and one graph replay with two distinct CUDA nodes per iteration.
 
-For the [optional Ember Mojo SDK](https://github.com/nico-byte/modular/releases/tag/mojo/v1.2.0%2Bember.5)
-use an Ember checkout with `python/ember_build.py` and run, for example,
+### Compare stock Mojo builds
+
+Use the same dual-compatible Ember revision for stock Mojo 1.2.0 with MAX
+26.7.0 and stock Mojo 1.3.0 with MAX 26.8.0. Ember 0.5.4-alpha.1 itself
+targets the latter pair. For each arm use a separate Spark checkout, stock
+environment, `MODULAR_CACHE_DIR` and fresh `SPARK_TRACE` path. Unset
+`MODULAR_MOJO_MAX_DRIVER_PATH` and `EMBER_MAP_BACKEND`. Record the actual
+[driver and build identity](../dashboard/RUN_SCHEMA.md) for each arm.
+
+```sh
+native/build.sh
+python3 native/check_names.py
+examples/auto.sh
+python3 native/validate.py "$SPARK_TRACE" --training-steps 4
+python3 native/report.py "$SPARK_TRACE"
+```
+
+Require zero drops and correct eager and graph attribution on each arm
+before [checking the symbol mapping](TRACE_COMPARISON.md#compare-compiler-builds).
+
+Keep the [optional Ember Mojo SDK 1.2.0+ember.5](https://github.com/nico-byte/modular/releases/tag/mojo/v1.2.0%2Bember.5)
+separate. Use a compatible older Ember checkout with `python/ember_build.py`
+and run, for example,
 `ember-sdk exec bash examples/auto.sh`. The native examples and
 `overhead/build.sh` use Ember's CLI to pair the active compiler with its
 selected sources. Plain Mojo on PATH still works with older checkouts.
@@ -56,7 +77,8 @@ instrumented dispatches can run during warmup or graph capture.
 The built-in labels are 1 for matmul_into, 2 for relu_, 3 for graph_replay,
 5 for backward, 6 for mse, 7 for sgd, 8–11 for convolution and pooling,
 12 for clip_grad_norm_, 13 for clip_grad_value_, 14 for adam, 15 for rmsprop
-and 16 for adagrad. Setting `SPARK_NAMES` replaces this table.
+and 16 for adagrad. Spark reserves 17 for `lr_scheduler`. Ember 0.5.4-alpha.1
+does not emit it. Setting `SPARK_NAMES` replaces this table.
 Set `SPARK_NAMES=1=matmul_into,2=relu_,3=graph_replay` to map positive
 integer IDs to simple ASCII names without commas. Use `SPARK_TRACE`
 to select a writable file. By default the collector overwrites
@@ -189,7 +211,8 @@ test. These diagnostic samples cannot support throughput or power claims.
 
 ## Check Python builds with both compilers
 
-The historical trainer example above uses stock Mojo. For SDK support use
+This check pairs stock 1.2.0 with the historical 1.2.0+ember.5 SDK, not
+two stock versions. For SDK support use
 an Ember revision that defines `build_instrumented` in `python/ember_backend.py`.
 Start in the Spark root with a stock Python environment, and install the
 SDK following the linked release instructions. Put `ember-sdk` on PATH

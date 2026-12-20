@@ -27,7 +27,29 @@ host timings and checks the CUPTI start/end bounds when present. For OI-20,
 rate, image size and hashes of the manifest, initialization and sample order.
 Controls additionally check each backend's version, mode, recorded layout,
 warm weights and predictions over the shared prefix. Without configuration
-files, only the step IDs establish pairing between traces.
+files, verify workload and input identity separately.
+
+## Compare compiler builds
+
+For standalone traces such as [the alternating training example](README.md#compare-stock-mojo-builds),
+validate each capture first, then require a symbol check before comparing:
+
+```sh
+python3 native/compare_traces.py "$TRACE_120" "$TRACE_130" --cross-compiler --json
+```
+
+The check also runs automatically when both sibling `metrics.jsonl` files
+have v2 headers with different compiler names, versions or binary hashes.
+It compares call counts by implementation family, operation and direct vs
+graph execution within each step. Graph and node IDs belong to one process.
+The JSON keeps the full symbol and its family for each build. A changed
+compiler suffix can still map to the same family. This does not establish a
+one-to-one correspondence between specializations within that family.
+
+An unknown symbol or changed distribution stops the comparison. Inspect the
+raw traces and the implementation before extending `family()` and its tests.
+Do not pair kernels by launch order or infer individual operations from a
+replay label. Use untraced measurements for speed comparisons.
 
 ## OI-20 diagnostic on one RTX 5060 Ti
 

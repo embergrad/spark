@@ -14,7 +14,7 @@ TARGET = "group/adam-700a3253-c785-493a-a141-45790266ca28"
 STAMP = "2026-12-18T12:00:00Z"
 
 
-def example():
+def example(compiler="1.3.0"):
     run = {
         "kind": "run",
         "timestamp": STAMP,
@@ -25,13 +25,13 @@ def example():
             "nico-byte/spark": {"commit": "a" * 40, "dirty": False},
             "nico-byte/ember": {"commit": "b" * 40, "dirty": False},
         },
-        "framework": {"name": "ember", "mode": "graph", "version": "0.5.2"},
+        "framework": {"name": "ember", "mode": "graph", "version": "0.5.4a1"},
         "compiler": {
             "name": "Mojo",
-            "version": "1.2.0+ember.5",
+            "version": compiler,
             "verified": True,
-            "version_output": "Mojo 1.2.0+ember.5",
-            "binary_sha256": "a" * 64,
+            "version_output": f"Mojo {compiler}",
+            "binary_sha256": hashlib.sha256(compiler.encode()).hexdigest(),
         },
         "hardware": {
             "os": "Linux WSL2",
@@ -100,6 +100,23 @@ class SchemaTests(unittest.TestCase):
             self.assertTrue(read_run(TARGET, {**data, "events": rows})["issues"], field)
         events[0]["schema"] = 3
         self.assertTrue(read_run(TARGET, data)["unsupported"])
+
+    def test_stock_compilers_are_different_builds_of_the_same_workload(self):
+        baseline = "group/stock-96a31677-4332-457b-be03-74421022d102"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for key, version in ((baseline, "1.2.0"), (TARGET, "1.3.0")):
+                header, *_, end = example(version)
+                header.update(
+                    run_id=key,
+                    dataset={"name": "tiny", "manifest_sha256": "c" * 64, "split_counts": {"train": 8}},
+                )
+                metric = dict(kind="metric", timestamp=STAMP, split="train", samples=8, elapsed_s=1)
+                write(root / key / "metrics.jsonl", [header, metric, end])
+            entries = {e["id"]: e for e in history(root, scan(root))}
+            self.assertEqual(entries[TARGET]["baseline"]["id"], baseline)
+            self.assertIn("different compiler", entries[TARGET]["baseline"]["reason"])
+            self.assertEqual(entries[baseline]["baseline"]["id"], TARGET)
 
     def test_optimizer_check_is_not_a_timed_repetition(self):
         events = example()
@@ -172,6 +189,11 @@ class ControlTests(unittest.TestCase):
         self.assertEqual((row["count"], row["target_ns"], row["control_ns"]), (3, 20000, 20000))
         self.assertAlmostEqual(row["overhead_pct"], 20)  # median of 20%, 0%, 50%
         self.assertIn("excluded", self.ingest("absent"))
+
+    def test_other_compilers_are_not_overhead_controls(self):
+        for version in ("1.2.0", "1.2.0+ember.5"):
+            self.control[0]["compiler"] = example(version)[0]["compiler"]
+            self.assertEqual(self.ingest()["excluded"], "Different compiler")
 
     def test_device_sums_are_not_wall_times(self):
         events = example()

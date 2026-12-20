@@ -30,7 +30,13 @@ def run(collector, trace, *, builtins=False):
     if builtins:
         os.environ.pop("SPARK_NAMES", None)
         check(spark.spark_start())
-        expected = [(14, "adam"), (15, "rmsprop"), (16, "adagrad"), (999, None)]
+        expected = [
+            (14, "adam"),
+            (15, "rmsprop"),
+            (16, "adagrad"),
+            (17, "lr_scheduler"),
+            (999, None),
+        ]
     else:
         expected = registered_names(spark)
 
@@ -86,6 +92,7 @@ def registered_names(spark):
         (first, "compile.occupied"),
         (late, special),
         (3, "graph_replay"),
+        (17, None),
     ]
 
 

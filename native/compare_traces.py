@@ -1,7 +1,7 @@
 """Compare short, synchronized single-GPU training traces with explicit step IDs."""
 
 import argparse
-from collections import defaultdict
+from collections import Counter, defaultdict
 import json
 from pathlib import Path
 from statistics import mean, median
@@ -20,6 +20,7 @@ def family(name):
         ("ember_kernels_gpu_train__axp", "AXPY"),
         ("ember_kernels_gpu_train__add", "row add"),
         ("ember_kernels_gpu_train__cro", "cross entropy"),
+        ("ember_kernels_gpu_train__sca", "scale"),
         ("memcpy32_post", "copy"),
     ):
         if name.startswith(prefix):
@@ -143,7 +144,7 @@ def contributions(steps, key):
     }
 
 
-def analyze(path):
+def read_kernels(path):
     events, summary = read_trace(path)
     if not events or summary["dropped"] or summary["failed"]:
         raise ValueError(f"{path}: empty, failed or dropped trace")
@@ -154,6 +155,43 @@ def analyze(path):
         steps[event.get("step_id", 0)].append(event)
     if 0 in steps or max(steps) - min(steps) + 1 != len(steps):
         raise ValueError(f"{path}: expected consecutive positive step IDs")
+    return steps
+
+
+def compiler_identity(path):
+    metrics = path.parent / "metrics.jsonl"
+    if not metrics.is_file():
+        return None
+    with metrics.open() as stream:
+        header = json.loads(stream.readline() or "{}")
+    if isinstance(header, dict) and header.get("schema") == 2 and header.get("compiler"):
+        compiler = header["compiler"]
+        return compiler["name"], compiler["version"], compiler["binary_sha256"]
+
+
+def check_mapping(a, b):
+    # Graph and dynamic registration IDs are local to a process. Compare
+    # families within a scope, never individual kernels by launch position.
+    def counts(events):
+        result = Counter()
+        for k in events:
+            label = family(k["name"])
+            if label == "unmatched":
+                raise ValueError(f"Unmapped compiler symbol: {k['name']}")
+            scope = k["operation"] or k["external_id"]
+            result[scope, bool(k["graph_id"]), label] += 1
+        return result
+
+    for step in a:
+        left, right = counts(a[step]), counts(b[step])
+        if left != right:
+            raise ValueError(
+                f"Kernel mapping differs at step {step}: "
+                f"A only {left - right}, B only {right - left}"
+            )
+
+
+def analyze(path, steps):
     wall = read_steps(path.parent) if (path.parent / "steps.jsonl").exists() else None
     if wall is not None and steps.keys() != wall.keys():
         raise ValueError(f"{path}: timing and trace steps differ")
@@ -256,10 +294,19 @@ def controls(result, traced, folder):
     return control
 
 
-def compare(paths, control_dirs=None):
-    results = [analyze(p) for p in paths]
-    if results[0]["steps"].keys() != results[1]["steps"].keys():
+def compare(paths, control_dirs=None, *, cross_compiler=False):
+    kernels = [read_kernels(p) for p in paths]
+    if kernels[0].keys() != kernels[1].keys():
         raise ValueError("Trace step IDs differ")
+    a, b = map(compiler_identity, paths)
+    strict = cross_compiler or (a is not None and b is not None and a != b)
+    if strict:
+        check_mapping(*kernels)
+    results = [analyze(p, steps) for p, steps in zip(paths, kernels)]
+    if strict:
+        for result in results:
+            for name, row in result["symbols"].items():
+                row["family"] = family(name)
     if control_dirs or any((p.parent / "config.json").exists() for p in paths):
         configs = [config(p.parent) for p in paths]
         match(*configs, (*MATCH, "steps", "order_sha256"))
@@ -323,12 +370,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("traces", nargs=2, type=Path, metavar="TRACE")
     parser.add_argument("--controls", nargs=2, type=Path, metavar="DIR")
+    parser.add_argument(
+        "--cross-compiler",
+        action="store_true",
+        help="Check kernel families per step and operation even without run headers",
+    )
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--top", type=int, default=5)
     args = parser.parse_args()
     paths = [p / "trace.jsonl" if p.is_dir() else p for p in args.traces]
     try:
-        results = compare(paths, args.controls)
+        results = compare(paths, args.controls, cross_compiler=args.cross_compiler)
     except (ValueError, TypeError, KeyError, OSError) as exc:
         parser.error(str(exc))
     if args.json:

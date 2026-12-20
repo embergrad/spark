@@ -30,14 +30,17 @@ An example with synthetic IDs and measurements:
 - For Mojo use `compiler` with `name`, `version`, `version_output`,
   `binary_sha256` and `verified`. Run the actual compiler with `--version`
   under the build launcher, hash the resolved binary and bind this evidence
-  to the artifact. Distinguish official `1.2.0` from `1.2.0+ember.5` via
-  explicit binary identification or a verified release digest. For a plain
-  `1.2.0` banner the optimizer harness checks that the driver hash matches
-  the installed `mojo-compiler` 1.2.0 wheel's `RECORD` digest. Keep `path`
-  and `evidence` when available. A package pin is insufficient. If ambiguous
-  set `version: null, verified: false`.
+  to the artifact. Record each arm separately: stock Mojo `1.2.0` with
+  MAX `26.7.0`, stock `1.3.0` with MAX `26.8.0`, or the exact SDK version
+  (for example `1.2.0+ember.5`). For a plain stock banner, match the driver
+  hash to the corresponding `mojo-compiler` wheel's `RECORD` digest. An SDK
+  needs explicit binary identification or a verified release digest. Keep
+  `path` and `evidence` when available. A package pin is insufficient. If
+  ambiguous set `version: null, verified: false`.
   Use `compiler: null` when no separate compiler applies. Spark checks the
   supplied evidence fields; it does not run a compiler on the viewing host.
+  Different compiler versions can supply training baselines for the same
+  workload. A profiling overhead control must use the same compiler and build.
 - In `hardware`, prefer `os: {name, kernel, wsl}` with a boolean `wsl`.
   A single OS string also works. Include `driver`, `cuda_runtime` and
   `cuda_toolkit` as version strings or null, plus optional `cpu`. For Mojo
