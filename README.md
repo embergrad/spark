@@ -122,7 +122,7 @@ This emits one JSON line per GPU per round. Unsupported metrics appear as
 ## Trace Ember operations
 
 Use a CUDA GPU, CUDA 13.3 with CUPTI headers and library, a C++17 compiler,
-Mojo on PATH and a compatible [Ember checkout](https://github.com/nico-byte/ember).
+Mojo on PATH and a compatible [Ember checkout](https://github.com/embergrad/ember).
 Set `CUDA_HOME` if the toolkit is outside `/usr/local/cuda`.
 
 ```sh

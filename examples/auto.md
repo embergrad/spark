@@ -1,6 +1,6 @@
 # Automatic Ember operation labels
 
-Use [Ember revision 48ca627](https://github.com/nico-byte/ember/commit/48ca6273e2cfdbe869fadcfa917cfd8955985f2d)
+Use [Ember revision 48ca627](https://github.com/embergrad/ember/commit/48ca6273e2cfdbe869fadcfa917cfd8955985f2d)
 to reproduce this example. It includes `ember/_spark.mojo` and the instrumented
 operations required for automatic labels. Stock Ember v0.4.6 lacks these hooks.
 Use the [native example prerequisites](README.md) plus GNU binutils for

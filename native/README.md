@@ -48,7 +48,7 @@ python3 native/report.py "$SPARK_TRACE"
 Require zero drops and correct eager and graph attribution on each arm
 before [checking the symbol mapping](TRACE_COMPARISON.md#compare-compiler-builds).
 
-Keep the [optional Ember Mojo SDK 1.2.0+ember.5](https://github.com/nico-byte/modular/releases/tag/mojo/v1.2.0%2Bember.5)
+Keep the [optional Ember Mojo SDK 1.2.0+ember.5](https://github.com/embergrad/modular/releases/tag/mojo/v1.2.0%2Bember.5)
 separate. Use a compatible older Ember checkout with `python/ember_build.py`
 and run, for example,
 `ember-sdk exec bash examples/auto.sh`. The native examples and
@@ -156,7 +156,7 @@ names for individual graph nodes from their order.
 
 ## Python CNN training window
 
-Use [Ember ec967d0](https://github.com/nico-byte/ember/commit/ec967d04c4043e637b0f0ce368a2b33bae8634cb)
+Use [Ember ec967d0](https://github.com/embergrad/ember/commit/ec967d04c4043e637b0f0ce368a2b33bae8634cb)
 for the OI-20 trainer and convolution hooks.
 Prepare its OI-Small shards and activate a Python 3.11+ environment with Ember's
 pinned Mojo and MAX versions plus NumPy. Use a fresh target directory to
