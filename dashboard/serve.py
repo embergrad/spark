@@ -21,6 +21,7 @@ FILES = ("metrics.jsonl", "gpu.jsonl", "telemetry.jsonl", "trace.jsonl", "diagno
 STATIC = {
     "/": ("index.html", "text/html"),
     "/app.js": ("app.js", "text/javascript"),
+    "/spark.svg": ("spark.svg", "image/svg+xml"),
     "/style.css": ("style.css", "text/css"),
 }
 ROOT = Path(__file__).resolve().parent
