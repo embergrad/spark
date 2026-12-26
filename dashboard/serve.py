@@ -3,6 +3,7 @@
 import argparse
 import json
 import math
+import os
 import re
 from datetime import datetime
 from functools import lru_cache
@@ -11,9 +12,11 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 if __package__:
+    from . import jobs
     from .controls import compare
     from .run_schema import read_run
 else:
+    import jobs
     from controls import compare
     from run_schema import read_run
 
@@ -298,16 +301,39 @@ class Handler(BaseHTTPRequestHandler):
             self.send((ROOT / name).read_bytes(), mime)
             return
         try:
-            runs = scan(self.server.runs)
+            params = parse_qs(url.query, keep_blank_values=True)
+            state = self.server.queue_state
+            if url.path == "/api/jobs":
+                if not state:
+                    self.send_error(503, "No queue configured")
+                    return
+                data = jobs.snapshot(state, scan, params.get("id", [None])[0])
+                self.send(json.dumps(data).encode(), "application/json")
+                return
+            # The timing runner starts its own private server to verify receipts.
+            # Only pause the ordinary dashboard, before doing any history scan.
+            if state and not os.environ.get("EMBER_QUEUE_JOB") and (state / "build.paused").exists():
+                self.send_error(423, "Timed job in progress")
+                return
+            root = self.server.runs
+            if "job" in params:
+                if not state:
+                    self.send_error(404)
+                    return
+                root = jobs.run_root(state, jobs.read_job(state, params["job"][0]))
+                if not root:
+                    self.send_error(404)
+                    return
+            runs = scan(root)
             if url.path == "/api/baselines":
-                key = parse_qs(url.query).get("run", [""])[0]
-                entry = next((e for e in history(self.server.runs, runs) if e["id"] == key), None)
+                key = params.get("run", [""])[0]
+                entry = next((e for e in history(root, runs) if e["id"] == key), None)
                 if entry is None:
                     self.send_error(404)
                     return
                 data = entry.get("_baselines", [])
             elif url.path == "/api/runs":
-                data = [{k: v for k, v in e.items() if k != "_baselines"} for e in history(self.server.runs, runs)]
+                data = [{k: v for k, v in e.items() if k != "_baselines"} for e in history(root, runs)]
                 data.sort(
                     key=lambda entry: max(
                         int(v.split("-")[1]) for v in entry["files"].values()
@@ -315,20 +341,21 @@ class Handler(BaseHTTPRequestHandler):
                     reverse=True,
                 )
             elif url.path == "/api/file":
-                params = parse_qs(url.query)
                 key = params.get("run", [""])[0]
                 name = params.get("file", [""])[0]
                 if name not in runs.get(key, {}):
                     self.send_error(404)
                     return
-                data = records(self.server.runs / key / name)
+                data = records(root / key / name)
                 if name == "metrics.jsonl":
                     data.update(read_run(key, data))
             else:
                 self.send_error(404)
                 return
             self.send(json.dumps(data, allow_nan=False).encode(), "application/json")
-        except OSError:
+        except KeyError:
+            self.send_error(404)
+        except (OSError, ValueError):
             self.send_error(503)
 
 
@@ -341,6 +368,7 @@ def main():
     args = parser.parse_args()
     with ThreadingHTTPServer(("127.0.0.1", args.port), Handler) as server:
         server.runs = args.runs.expanduser().resolve()
+        server.queue_state = jobs.queue_state() if os.environ.get("EMBER_QUEUE_STATE") else None
         print(
             f"Spark http://127.0.0.1:{server.server_port} · {server.runs}", flush=True
         )

@@ -1,0 +1,114 @@
+#!/usr/bin/env python3
+"""Post to the configured local Ember queue, or inspect its current line."""
+
+import argparse
+import getpass
+import json
+import os
+import subprocess
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+from dashboard.jobs import JOB_ID, PRIORITY, queue_state, snapshot
+from dashboard.serve import scan
+
+
+def submit(state, args):
+    if args.command[:1] != ["--"] or not args.command[1:]:
+        raise ValueError("give the job command after --")
+    if args.runs.is_absolute() or ".." in args.runs.parts or not args.runs.parts:
+        raise ValueError("--runs must be a subdirectory of $EMBER_QUEUE_RESULTS")
+    if any(not JOB_ID.fullmatch(dep) for dep in args.after):
+        raise ValueError("--after requires a job ID such as j0001")
+    if any(item.startswith("SPARK_JOB_RUNS=") for item in args.env):
+        raise ValueError("use --runs to declare the job's runs directory")
+
+    # Imported records can leave the backend's ID counter behind. Never repair it
+    # here: ID assignment and locking belong to ember-queue alone.
+    queue = state / "queue"
+    last = max((int(p.stem[1:]) for p in queue.glob("j*.json") if JOB_ID.fullmatch(p.stem)), default=0)
+    if last and int((queue / ".counter").read_text()) < last:
+        raise ValueError("queue counter behind existing jobs; ask Integration to reconcile it")
+    command = ["ember-queue", "submit", "--worktree", str(args.worktree.resolve()),
+               "--by", args.by, "--title", args.title, "--rev", args.rev,
+               "--toolchain", args.toolchain, "--kind", args.kind, "--gpu", args.gpu,
+               "--release", args.release, "--env", f"SPARK_JOB_RUNS={args.runs}"]
+    for key in ("after", "env", "link"):
+        for value in getattr(args, key):
+            command.extend(["--" + key, value])
+    if args.prepare:
+        command.extend(["--prepare", args.prepare])
+    if args.timeout is not None:
+        if args.timeout <= 0:
+            raise ValueError("--timeout must be positive")
+        command.extend(["--timeout", str(args.timeout)])
+    os.umask(0o077)
+    receipt = subprocess.check_output(command + args.command, text=True).strip()
+    job_id = receipt.partition(" ")[0]
+    if not JOB_ID.fullmatch(job_id):
+        raise ValueError(f"unexpected receipt: {receipt}; check spark jobs before retrying")
+    return job_id
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="action", required=True)
+    post = commands.add_parser("submit", help="post one committed workload")
+    post.add_argument("--title", required=True)
+    post.add_argument("--by", default=getpass.getuser())
+    post.add_argument("--worktree", type=Path, default=Path.cwd())
+    post.add_argument("--rev", default="HEAD")
+    post.add_argument("--toolchain", default="stock-1.3.0")
+    post.add_argument("--kind", choices=("timed", "check"), default="timed")
+    post.add_argument("--gpu", choices=("masked", "visible"), default="masked")
+    post.add_argument("--release", choices=PRIORITY, default="alpha")
+    post.add_argument("--runs", type=Path, default=Path("runs"), help="relative to $EMBER_QUEUE_RESULTS")
+    post.add_argument("--timeout", type=int, help="minutes")
+    post.add_argument("--prepare")
+    for key in ("after", "env", "link"):
+        post.add_argument("--" + key, action="append", default=[])
+    post.add_argument("command", nargs=argparse.REMAINDER)
+    listing = commands.add_parser("jobs", help="show active jobs and the last 15 outcomes")
+    detail = commands.add_parser("status", help="inspect one job and its measurements")
+    detail.add_argument("id")
+    for sub in (post, listing, detail):
+        sub.add_argument("--json", action="store_true")
+    args = parser.parse_args()
+    state = queue_state()
+    job_id = submit(state, args) if args.action == "submit" else getattr(args, "id", None)
+    try:
+        data = snapshot(state, scan, job_id)
+    except (OSError, ValueError, KeyError):
+        if args.action == "submit":
+            print(f"Submitted {job_id}; status unavailable. Do not resubmit.", file=sys.stderr)
+        raise
+    if args.json:
+        print(json.dumps(data))
+        return
+    print(f"Dispatcher: {data['dispatcher']} · {state}" + (" · timing reserved" if data["timed"] else ""))
+    for job in data["jobs"]:
+        label = f"#{job['position']} ready" if job["position"] else job["state"]
+        elapsed = ""
+        if job["started"] and job["state"] != "queued":
+            end = datetime.fromisoformat(job["finished"]) if job["finished"] else datetime.now(timezone.utc)
+            elapsed = f" · {int((end - datetime.fromisoformat(job['started'])).total_seconds())}s"
+        print(f"{job['id']}  {label:<12} {job['release']:<6} {job['repo']}@{job['rev'][:10]}  "
+              f"{job['by']}: {job['title']}{elapsed}")
+        if job["reason"]:
+            print("  " + job["reason"])
+        if job_id:
+            print(f"  {job['kind']} · GPU {job['gpu']} · {job['toolchain']} · {job['results']}")
+            if job["verdict"]:
+                print("  Measurement: " + job["verdict"])
+            for run in job["runs"]:
+                print("  " + run)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except subprocess.CalledProcessError as error:
+        sys.exit(error.returncode)
+    except (OSError, KeyError, ValueError) as error:
+        sys.exit(f"spark: {error}")
