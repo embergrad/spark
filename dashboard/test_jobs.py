@@ -8,7 +8,6 @@ import threading
 import unittest
 from http.server import ThreadingHTTPServer
 from pathlib import Path
-from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.request import urlopen
 
@@ -24,7 +23,7 @@ class JobTests(unittest.TestCase):
         self.state = Path(tmp.name)
         (self.state / "queue").mkdir()
         (self.state / "dispatcher.lock").touch()
-        self.env = dict(os.environ, EMBER_QUEUE_STATE=str(self.state))
+        self.env = dict(os.environ, HOME=str(self.state), EMBER_QUEUE_STATE=str(self.state))
 
     def write(self, key, state="queued", **fields):
         path = self.state / "queue" / (key + ".json")
@@ -33,17 +32,44 @@ class JobTests(unittest.TestCase):
         path.write_text(json.dumps(job))
         return path
 
+    def test_pc_queue_must_be_distinct_and_share_locks(self):
+        pc = self.state / ".local/state/ember-pc"
+        old = pc.with_name("ember")
+        (old / "queue").mkdir(parents=True)
+        pc.mkdir()
+        (pc / "queue").symlink_to(old / "queue")
+        for name in ("build.lock", "dispatcher.lock", "verify.lock"):
+            (old / name).touch()
+            (pc / name).symlink_to(old / name)
+
+        def inspect(path):
+            return subprocess.run([SPARK, "jobs"], env=dict(self.env, EMBER_QUEUE_STATE=str(path)),
+                                  capture_output=True, text=True)
+
+        self.assertIn("retired", inspect(old).stderr)
+        self.assertIn("retired", inspect(pc).stderr)
+        (pc / "queue").unlink()
+        (pc / "queue").mkdir()
+        self.assertEqual(inspect(pc).returncode, 0)
+        (pc / "verify.lock").unlink()
+        (pc / "verify.lock").touch()
+        self.assertIn("unshared verify.lock", inspect(pc).stderr)
+
     def test_ready_order_and_prerequisites_are_read_only(self):
         self.write("j0001", "running")
         self.write("j0002", release="stable")
         self.write("j0003", after=["j0001"])
-        self.write("j0004", "failed")
+        self.write("j0004", "failed", reason="tree: prepare 'private' failed")
         blocked = self.write("j0005", after=["j0004", "j9999"])
         self.write("j0006", "passed")
         self.write("j0007", after=["j0006"])
         self.write("j0008")
+        self.write("j0009", "failed", reason="command exited 4")
+        self.write("j0010", "failed", reason="command exited 4: private")
         raw = subprocess.check_output([SPARK, "jobs", "--json"], env=self.env)
         self.assertNotIn(b"private", raw)
+        self.assertIn(b"command exited 4", raw)
+        self.assertIn(b"Worktree setup failed", raw)
         data = json.loads(raw)
         self.assertEqual(data["dispatcher"], "stopped")
         rows = data["jobs"]
@@ -82,15 +108,18 @@ class JobTests(unittest.TestCase):
         self.assertEqual(job["runs"], ["release/accepted", "release/rejected"])
         self.assertEqual(get("runs"), [])
         self.assertCountEqual([r["id"] for r in get("runs?job=j0001")], job["runs"])
-        for path in ("runs?job=j0002", "jobs?id=../bad", "file?job=j0001&run=release/accepted&file=log.txt"):
+        def check_error(path, status):
             with self.assertRaises(HTTPError) as exc:
                 get(path)
-            self.assertEqual(exc.exception.code, 404)
+            with exc.exception as response:
+                self.assertEqual(response.code, status)
+
+        for path in ("runs?job=j0002", "jobs?id=../bad", "file?job=j0001&run=release/accepted&file=log.txt"):
+            check_error(path, 404)
         (self.state / "build.paused").touch()
-        with patch.dict(os.environ, EMBER_QUEUE_JOB=""):
-            with self.assertRaises(HTTPError) as exc:
-                get("runs")
-            self.assertEqual(exc.exception.code, 423)
-            self.assertEqual(get("jobs?id=j0001")["jobs"][0]["runs"], [])
-        with patch.dict(os.environ, EMBER_QUEUE_JOB="j0003"):
-            self.assertEqual(get("runs"), [])  # Runner's private dashboard.
+        check_error("runs", 423)
+        self.assertEqual(get("jobs?id=j0001")["jobs"][0]["runs"], [])
+        server.queue_state = None  # Runner's private dashboard.
+        self.assertEqual(get("runs"), [])
+        check_error("jobs", 503)
+        check_error("runs?job=j0001", 404)

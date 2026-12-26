@@ -50,5 +50,7 @@ it again for later batches. Closing the tab or suspending Windows can interrupt 
 Drain first. `sudo systemctl stop ember-queue.service` lasts this boot;
 `sudo systemctl disable --now ember-queue.service` persists. No restart loop.
 For rollback, disable, confirm exit and no survivors, remove only the installed
-unit and run `sudo systemctl daemon-reload`. If resuming manually, use only
-`EMBER_QUEUE_STATE=/home/nico/.local/state/ember-pc ember-queue run --loop`.
+unit and run `sudo systemctl daemon-reload`. Leave dispatch stopped until
+Integration repeats **all** the unit's `ExecStartPre` checks in the manual
+launch environment, including the distinct PC queue, shared lock identities,
+mounts, tools and free verification lock. If any check fails, do not dispatch.

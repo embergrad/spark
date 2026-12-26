@@ -310,9 +310,7 @@ class Handler(BaseHTTPRequestHandler):
                 data = jobs.snapshot(state, scan, params.get("id", [None])[0])
                 self.send(json.dumps(data).encode(), "application/json")
                 return
-            # The timing runner starts its own private server to verify receipts.
-            # Only pause the ordinary dashboard, before doing any history scan.
-            if state and not os.environ.get("EMBER_QUEUE_JOB") and (state / "build.paused").exists():
+            if state and (state / "build.paused").exists():
                 self.send_error(423, "Timed job in progress")
                 return
             root = self.server.runs
@@ -368,7 +366,9 @@ def main():
     args = parser.parse_args()
     with ThreadingHTTPServer(("127.0.0.1", args.port), Handler) as server:
         server.runs = args.runs.expanduser().resolve()
-        server.queue_state = jobs.queue_state() if os.environ.get("EMBER_QUEUE_STATE") else None
+        # The runner's receipt server stays live and can see only its own --runs.
+        use_queue = os.environ.get("EMBER_QUEUE_STATE") and not os.environ.get("EMBER_QUEUE_JOB")
+        server.queue_state = jobs.queue_state() if use_queue else None
         print(
             f"Spark http://127.0.0.1:{server.server_port} · {server.runs}", flush=True
         )

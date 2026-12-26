@@ -7,6 +7,12 @@ from pathlib import Path
 
 PRIORITY = ("alpha", "sdk", "stable", "other")
 JOB_ID = re.compile(r"j[0-9]{4,}")
+PUBLIC_REASON = re.compile(
+    r"command exited -?[0-9]+|timeout after [0-9]+ min|prepare failed|"
+    r"left background processes; they were killed|command modified tracked files|"
+    r"dispatcher stopped mid-run|inputs changed: tree is not at the frozen revision and preparation|"
+    r"prerequisite not passed: j[0-9]{4,}(?:, j[0-9]{4,})*"
+)
 
 
 def queue_state():
@@ -14,7 +20,20 @@ def queue_state():
     path = os.environ.get("EMBER_QUEUE_STATE")
     if not path or not Path(path).is_absolute() or not (Path(path) / "queue").is_dir():
         raise ValueError("Set EMBER_QUEUE_STATE to the absolute path of the existing queue state")
-    return Path(path)
+    state = Path(path).resolve()
+    pc = Path.home() / ".local/state/ember-pc"
+    retired = pc.with_name("ember")
+    if pc.is_dir():
+        if (retired / "queue").is_dir() and (state / "queue").samefile(retired / "queue"):
+            raise ValueError("Refusing the retired queue; use ember-pc")
+        if (pc / "queue").is_dir() and (state / "queue").samefile(pc / "queue"):
+            if not state.samefile(pc):
+                raise ValueError("Use the ember-pc state directory, not a linked queue")
+            for name in ("dispatcher.lock", "verify.lock", "build.lock"):
+                lock = pc / name
+                if not lock.is_symlink() or not lock.is_file() or not lock.samefile(retired / name):
+                    raise ValueError(f"Refusing ember-pc with unshared {name}")
+    return state
 
 
 def dispatcher(state):
@@ -77,7 +96,11 @@ def snapshot(state, scan, job_id=None):
             "id", "title", "by", "repo", "rev", "toolchain", "kind", "gpu", "release",
             "state", "submitted", "started", "finished", "rc",
         )}
-        job.update(position=None, after=record.get("after", []), reason=record.get("reason", ""),
+        # A backend exception can quote a preparation command or a private path.
+        reason = record.get("reason") or ""
+        if reason and not PUBLIC_REASON.fullmatch(reason):
+            reason = "Worktree setup failed" if reason.startswith("tree:") else "See local queue diagnostics"
+        job.update(position=None, after=record.get("after", []), reason=reason,
                    results=str(state / "results" / key), runs=[], verdict=None)
         if job["state"] == "running":
             running.append(job)
