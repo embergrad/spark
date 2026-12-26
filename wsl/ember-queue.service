@@ -1,0 +1,31 @@
+[Unit]
+Description=Ember verification queue (WSL)
+RequiresMountsFor=/home/nico /mnt/c
+
+[Service]
+Type=exec
+User=nico
+UMask=0077
+WorkingDirectory=/home/nico
+Environment=HOME=/home/nico
+Environment=EMBER_QUEUE_STATE=/home/nico/.local/state/ember-pc
+Environment=PATH=/home/nico/.local/bin:/home/nico/.elan/bin:/home/nico/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/lib/wsl/lib:/usr/local/cuda/bin:/snap/bin
+
+# Never dispatch the default queue. Only its three lock files are shared.
+ExecStartPre=/usr/bin/test ${EMBER_QUEUE_STATE} = /home/nico/.local/state/ember-pc
+ExecStartPre=/usr/bin/test -d ${EMBER_QUEUE_STATE}/queue
+ExecStartPre=/usr/bin/test ! ${EMBER_QUEUE_STATE}/queue -ef /home/nico/.local/state/ember/queue
+ExecStartPre=:/bin/sh -ec 'for lock in dispatcher.lock verify.lock build.lock; do file="$EMBER_QUEUE_STATE/$lock"; test -L "$file"; test -f "$file"; test "$file" -ef "$HOME/.local/state/ember/$lock"; done'
+# Require Windows worktrees and tools, even for masked jobs.
+ExecStartPre=/usr/bin/mountpoint -q /mnt/c
+ExecStartPre=:/bin/sh -ec 'for tool in bash git flock uv nvidia-smi; do command -v "$tool" >/dev/null || { echo "Missing $tool" >&2; exit 1; }; done'
+# Catch a worker still holding verification even before it has a job marker.
+ExecStartPre=:/bin/sh -ec 'flock -n 3 3<"$EMBER_QUEUE_STATE/verify.lock"'
+ExecStart=/home/nico/.local/bin/ember-queue run --loop
+Restart=no
+KillMode=mixed
+TimeoutStopSec=60s
+SuccessExitStatus=130 143
+
+[Install]
+WantedBy=multi-user.target
