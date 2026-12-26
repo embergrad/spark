@@ -196,7 +196,7 @@ strong{font-weight:600}
 .jobsec .ph h2 .count{font-size:var(--t-xs);line-height:16px;padding:0 5px;border-radius:4px;background:var(--sunken);color:var(--ink-2);font-weight:500;vertical-align:middle}
 .jobsec .scroll{max-height:none}
 .jobs{table-layout:fixed;white-space:normal;overflow-wrap:anywhere}
-.jobs th.rank{width:50px}.jobs th.jid{width:70px}.jobs th.release{width:70px}
+.jobs th.rank{width:50px}.jobs th.jid{width:88px}.jobs th.release{width:70px}
 .jobs th.repo{width:158px}.jobs th.kind{width:108px}.jobs th.state{width:120px}.jobs th.elapsed{width:144px}
 .jobs td{vertical-align:top}
 .jobs td small{display:block;line-height:16px}

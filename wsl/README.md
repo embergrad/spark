@@ -1,8 +1,9 @@
 # PC queue on WSL (opt-in, not installed)
 
 **Never run the 43 queued jobs in the retired `~/.local/state/ember` queue.**
-Do not migrate or replay them. As `nico`, set this in every CLI, dashboard and
-hold launch environment:
+Do not migrate or replay them. A bare `ember-queue run` with no state variable
+defaults to that retired queue, even after a reboot. Use the pinned service for
+manual starts. As `nico`, set this in every CLI, dashboard and hold environment:
 
 ```sh
 export EMBER_QUEUE_STATE=/home/nico/.local/state/ember-pc
@@ -26,7 +27,7 @@ orphan checks. Interrupted jobs aren't replayed; queued PC jobs remain eligible.
    Stop the verified dashboard process first: it serves assets from disk but
    keeps Python code in memory. On a clean `main`, run
    `git -C ~/dev/spark pull --ff-only`, verify the reviewed revision and restart
-   `python3 ~/dev/spark/dashboard/serve.py --runs ~/dev/data/openimages/runs --port 8765`
+   `python3 -B ~/dev/spark/dashboard/serve.py --runs ~/dev/data/openimages/runs --port 8765`
    with the export above. Check that `/?jobs` and `spark jobs` agree and that
    existing run links still open.
 3. For the timing comparison, record the foreground half of an approved
