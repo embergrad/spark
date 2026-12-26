@@ -98,6 +98,8 @@ files without modifying training state.
 New producers should use the [v2 run format](dashboard/RUN_SCHEMA.md).
 The dashboard still reads unversioned and v1 logs in place. It shows schema
 warnings and raw events for unsupported versions or invalid v2 records.
+Runs that lack only compiler evidence or dataset fields keep their charts
+below the warning.
 After timing, import an untraced run from outside the watched root:
 
 ```sh

@@ -636,16 +636,17 @@ function render(){
  $("tabrow").hidden=false;
  const metrics=events("metrics.jsonl"),info=cache["metrics.jsonl"]||{},raw=metrics.find(m=>m.kind==="run");
  const unsupported=info.unsupported||(raw&&"schema" in raw&&![1,2].includes(raw.schema));
- const invalid=unsupported||info.issues?.length,run=invalid?{}:info.header||raw||{};
+ // Missing provenance keeps its warning, but the measurements still get charts.
+ const flagged=unsupported||info.issues?.length,invalid=flagged&&!info.readable,run=invalid?{}:info.header||raw||{};
  const end=metrics.findLast(m=>m.kind==="end"),cfg=run.config||{},estimate=metrics.find(m=>m.kind==="estimate"),latest=metrics.findLast(m=>m.epoch!=null||m.step!=null);
  const entry=runs.find(r=>r.id===selected),linked=runs.filter(r=>r.control_for===selected);
  let status=runStatus(metrics);
  if(unsupported)status="Unsupported schema";
- else if(invalid&&status==="Completed")status="Invalid run";
+ else if(flagged&&status==="Completed")status=invalid?"Invalid run":"Schema warning";
  const current=metrics.filter(m=>m.kind==="metric").at(-1);
  const size=current?.image_size??current?.size??cfg.image_size??cfg.size,batch=current?.batch_size??current?.batch??cfg.batch_size??cfg.batch;
  const lr=metrics.filter(m=>m.split==="train").at(-1)?.lr??(cfg.schedule?null:cfg.lr);
- const outcome=status==="Possibly interrupted"?"No end event or updates in the last 30 seconds":end&&status!=="Completed"?end.reason||"End status: "+(end.status??"missing"):null;
+ const outcome=status==="Possibly interrupted"?"No end event or updates in the last 30 seconds":end&&!["Completed","Schema warning"].includes(status)?end.reason||"End status: "+(end.status??"missing"):null;
  const fw=run.framework,framework=[fw?.name,fw?.version,fw?.mode,fw?.compile_mode].filter(Boolean).join(" ");
  const dataset=run.schema===2?run.dataset?.name:run.dataset?.name??run.dataset??cfg.dataset;
  const progress=[latest?.epoch!=null?"Epoch "+latest.epoch+(run.epochs?" of "+run.epochs:""):null,latest?.step!=null?"step "+fmt(latest.step,0):null].filter(Boolean).join(", ");
@@ -660,7 +661,7 @@ function render(){
  const bid=baselineId(),base=bid&&baseCache["metrics.jsonl"]?{id:bid,metrics:baseEvents("metrics.jsonl")}:null;
  const skipped=Object.values(cache).reduce((a,c)=>a+c.skipped,0);
  let body=skipped?note(skipped+" malformed records skipped",true):"";
- if(invalid)body+=note((info.issues||["Unsupported schema: "+raw.schema]).slice(0,5).map(esc).join(" · "),true);
+ if(flagged)body+=note((info.issues||["Unsupported schema: "+raw.schema]).slice(0,5).map(esc).join(" · "),true);
  if(invalid&&[0,3,4].includes(tab))body+=panel(title("Raw metrics events")+'<pre>'+esc(metrics.map(m=>JSON.stringify(m)).join("\n"))+'</pre>',"event-table");
  else if(tab===0)body+=training(metrics,estimate,status,base);
  else if(tab===4)body+=metricExplorer(metrics,events("diagnostics.jsonl"));

@@ -25,7 +25,8 @@ An example with synthetic IDs and measurements:
   `path`, `commit` and `dirty`. A same-build repeat uses `role: "baseline"`
   and `config.arm: "repeat"`. Reserve `control` for untraced imports.
 - Record the loaded framework version. Ember uses `name: "ember"` with
-  `eager` or `graph` in separate runs. PyTorch uses `pytorch` with `eager`, `cuda-graph` or
+  `eager`, `graph` or `mojo-graph` in separate runs. `mojo-graph` is a compiled
+  Mojo program that replays its captured step without Python. PyTorch uses `pytorch` with `eager`, `cuda-graph` or
   `compiled`. Compiled runs include `backend` and exact `compile_mode`.
   Append `+cl` for channels-last tensors and `+cudnn` for the cuDNN
   algorithm search to a PyTorch mode, in that order.
@@ -63,6 +64,8 @@ An example with synthetic IDs and measurements:
   without `manifest_sha256`, a compiler package version without evidence and
   modes such as `reduce-overhead+cl`. It shows the manifest as unknown and the
   compiler as unverified. New producers should write the fields above.
+  In other runs, missing compiler evidence or dataset fields give a warning
+  above the charts. Any other problem shows raw events instead of charts.
 - The launcher writes one final `end` with `completed`, `failed` or
   `interrupted`, total `elapsed_s`, last progress and any `exit_code`,
   `signal` and `reason`. A missing end is never success for v2.

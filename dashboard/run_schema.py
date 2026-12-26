@@ -101,7 +101,7 @@ def training_header(run, events):
     """Restate an OI-20 training header in v2 terms, without vouching for more than it recorded.
 
     The benchmark logs the model settings in a `config` event after the header.
-    Headers with split counts but no manifest field also give the compiler as a
+    Its headers with split counts but no manifest field also give the compiler as a
     bare package version and the PyTorch variant as one string, such as
     `reduce-overhead+cl+cudnn`. Anything else stays as written for validation.
     """
@@ -111,7 +111,12 @@ def training_header(run, events):
         settings = {k: v for k, v in settings.items() if k not in ("kind", "timestamp", "backend", "mode")}
         run["config"] = {**settings, **run["config"]}
     dataset = run.get("dataset")
-    if not isinstance(dataset, dict) or "split_counts" not in dataset or "manifest_sha256" in dataset:
+    if (
+        not isinstance(dataset, dict)
+        or dataset.get("name") != "oi20"
+        or "split_counts" not in dataset
+        or "manifest_sha256" in dataset
+    ):
         return run
     run["dataset"] = {**dataset, "manifest_sha256": None}
     compiler = run.get("compiler")
@@ -197,7 +202,7 @@ def header_errors(key, run):
             # Channels-last tensors and the cuDNN algorithm search are options of any mode.
             mode = mode.removesuffix("+cudnn").removesuffix("+cl")
         if not (
-            (name == "ember" and mode in ("eager", "graph"))
+            (name == "ember" and mode in ("eager", "graph", "mojo-graph"))
             or (name == "pytorch" and mode in ("eager", "cuda-graph", "compiled"))
         ):
             yield "Invalid framework or mode"
@@ -339,6 +344,10 @@ def v2_errors(key, events, skipped=0):
                 yield "Conflicting trace configuration"
 
 
+# Gaps in a header's evidence. They need a warning but leave the measurements readable.
+PROVENANCE = {"Invalid compiler binary evidence", "Invalid dataset metadata"}
+
+
 def read_run(key, data):
     events = data["events"]
     run = next((e for e in events if e.get("kind") == "run"), {})
@@ -350,4 +359,4 @@ def read_run(key, data):
     header = training_header(run, events)
     checked = [header if e is run else e for e in events]
     issues = list(dict.fromkeys(v2_errors(key, checked, data["skipped"])))
-    return {"header": header, "issues": issues}
+    return {"header": header, "issues": issues, "readable": PROVENANCE.issuperset(issues)}

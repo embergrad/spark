@@ -170,6 +170,30 @@ class SchemaTests(unittest.TestCase):
         rows[3]["accuracy"] = 80
         self.assertIn("Invalid accuracy on event 4", read_run(torch, {"events": rows, "skipped": 0})["issues"])
 
+    def test_missing_provenance_warns_but_stays_readable(self):
+        metric = dict(kind="metric", timestamp=STAMP, split="test", epoch=1, accuracy=0.9)
+
+        def read(compiler, dataset, mode="mojo-graph", **fields):
+            header, *_, end = example()
+            header["framework"]["mode"] = mode
+            header.update(compiler=compiler or header["compiler"], dataset=dataset)
+            return read_run(TARGET, {"events": [header, {**metric, **fields}, end], "skipped": 0})
+
+        bare = {"name": "mojo", "version": "1.3.0"}
+        counts = {"name": "mnist", "split_counts": {"train": 60000, "test": 10000}}
+        complete = {**counts, "manifest_sha256": "c" * 64}
+        compiler, dataset = "Invalid compiler binary evidence", "Invalid dataset metadata"
+        for args, issues in (
+            ((None, complete), []),
+            ((bare, {"name": "mnist"}), [compiler, dataset]),
+            ((bare, counts), [compiler, dataset]),
+            ((bare, complete), [compiler]),
+        ):
+            result = read(*args)
+            self.assertEqual((result["issues"], result["readable"]), (issues, True))
+        self.assertFalse(read(bare, complete, mode="mojo")["readable"])
+        self.assertFalse(read(bare, complete, accuracy=90)["readable"])
+
     def test_optimizer_check_is_not_a_timed_repetition(self):
         events = example()
         os = {"name": "Ubuntu", "kernel": "6.18", "wsl": True}
