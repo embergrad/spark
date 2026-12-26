@@ -93,6 +93,51 @@ def legacy_header(key, run, events):
     }
 
 
+# The torch.compile mode behind each compiled variant the OI-20 benchmark names.
+COMPILE_MODES = {"compile": "default", "reduce-overhead": "reduce-overhead", "max-autotune": "max-autotune"}
+
+
+def training_header(run, events):
+    """Restate an OI-20 training header in v2 terms, without vouching for more than it recorded.
+
+    The benchmark logs the model settings in a `config` event after the header.
+    Headers with split counts but no manifest field also give the compiler as a
+    bare package version and the PyTorch variant as one string, such as
+    `reduce-overhead+cl+cudnn`. Anything else stays as written for validation.
+    """
+    run = run.copy()
+    settings = next((e for e in events if e.get("kind") == "config"), None)
+    if settings and isinstance(run.get("config"), dict):
+        settings = {k: v for k, v in settings.items() if k not in ("kind", "timestamp", "backend", "mode")}
+        run["config"] = {**settings, **run["config"]}
+    dataset = run.get("dataset")
+    if not isinstance(dataset, dict) or "split_counts" not in dataset or "manifest_sha256" in dataset:
+        return run
+    run["dataset"] = {**dataset, "manifest_sha256": None}
+    compiler = run.get("compiler")
+    if isinstance(compiler, dict) and compiler.keys() == {"name", "version"}:
+        # A package version does not identify the compiler binary.
+        run["compiler"] = {
+            "name": compiler["name"],
+            "version": None,
+            "package_version": compiler["version"],
+            "version_output": None,
+            "binary_sha256": None,
+            "verified": False,
+        }
+    framework = run.get("framework")
+    if isinstance(framework, dict) and framework.get("name") == "pytorch" and text(framework.get("mode")):
+        base, plus, flags = framework["mode"].partition("+")
+        if base in COMPILE_MODES:
+            run["framework"] = {
+                **framework,
+                "mode": "compiled" + plus + flags,
+                "backend": "inductor",
+                "compile_mode": COMPILE_MODES[base],
+            }
+    return run
+
+
 def attempt_id(key):
     suffix = re.search(
         r"[^/]-([0-9a-f]{32}|[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})\Z", key, re.IGNORECASE
@@ -148,6 +193,9 @@ def header_errors(key, run):
         yield "Expected framework name, version and mode"
     else:
         name, mode = framework["name"], framework["mode"]
+        if name == "pytorch" and text(mode):
+            # Channels-last tensors and the cuDNN algorithm search are options of any mode.
+            mode = mode.removesuffix("+cudnn").removesuffix("+cl")
         if not (
             (name == "ember" and mode in ("eager", "graph"))
             or (name == "pytorch" and mode in ("eager", "cuda-graph", "compiled"))
@@ -251,7 +299,7 @@ def v2_errors(key, events, skipped=0):
             if type(event.get("elapsed_s")) not in (float, int) or event["elapsed_s"] < 0:
                 yield "Invalid or missing end elapsed_s"
         if kind == "metric":
-            if "split" in event and event["split"] not in ("train", "val", "test"):
+            if "split" in event and event["split"] not in ("train", "val", "validation", "test"):
                 yield "Invalid metric split"
             for field in ("accuracy", "map50", "lr", "loss", "elapsed_s", "samples_per_s"):
                 value = event.get(field)
@@ -299,5 +347,7 @@ def read_run(key, data):
         return {"unsupported": True, "issues": [f"Unsupported schema: {schema}"]}
     if schema == 1:
         return {"header": legacy_header(key, run, events)}
-    issues = list(dict.fromkeys(v2_errors(key, events, data["skipped"])))
-    return {"header": run, "issues": issues}
+    header = training_header(run, events)
+    checked = [header if e is run else e for e in events]
+    issues = list(dict.fromkeys(v2_errors(key, checked, data["skipped"])))
+    return {"header": header, "issues": issues}

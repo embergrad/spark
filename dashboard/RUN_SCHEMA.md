@@ -27,6 +27,8 @@ An example with synthetic IDs and measurements:
 - Record the loaded framework version. Ember uses `name: "ember"` with
   `eager` or `graph` in separate runs. PyTorch uses `pytorch` with `eager`, `cuda-graph` or
   `compiled`. Compiled runs include `backend` and exact `compile_mode`.
+  Append `+cl` for channels-last tensors and `+cudnn` for the cuDNN
+  algorithm search to a PyTorch mode, in that order.
 - For Mojo use `compiler` with `name`, `version`, `version_output`,
   `binary_sha256` and `verified`. Run the actual compiler with `--version`
   under the build launcher, hash the resolved binary and bind this evidence
@@ -50,11 +52,17 @@ An example with synthetic IDs and measurements:
 - For datasets supply `name`, `manifest_sha256` and
   `split_counts`. Put workload settings, batch size, schedule, input identity,
   trace window, sampling and power settings in `config` where applicable.
+  Settings known only after the header can follow in one `config` event;
+  Spark adds them to the header's `config`, which wins on conflict.
 - Stream `metric` events with applicable `epoch`, `step`, `split` (`train`,
-  `val`, `test`), `lr`, `loss`, `accuracy`, `map50`, other quality metrics,
+  `val` or `validation`, `test`), `lr`, `loss`, `accuracy`, `map50`, other quality metrics,
   `samples`, `elapsed_s` and `samples_per_s`. Use fractions for accuracy and
   AP. Keep `inference_s` separate. Continue writing device samples to
   `gpu.jsonl`, kernel records to `trace.jsonl` and diagnostics separately.
+- Spark also reads the first OI-20 benchmark headers, which record split counts
+  without `manifest_sha256`, a compiler package version without evidence and
+  modes such as `reduce-overhead+cl`. It shows the manifest as unknown and the
+  compiler as unverified. New producers should write the fields above.
 - The launcher writes one final `end` with `completed`, `failed` or
   `interrupted`, total `elapsed_s`, last progress and any `exit_code`,
   `signal` and `reason`. A missing end is never success for v2.

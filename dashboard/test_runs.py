@@ -118,6 +118,58 @@ class SchemaTests(unittest.TestCase):
             self.assertIn("different compiler", entries[TARGET]["baseline"]["reason"])
             self.assertEqual(entries[baseline]["baseline"]["id"], TARGET)
 
+    def test_oi20_training_runs(self):
+        ember = "oi20/oi20-ember-graph-11157cc2-4174-45d0-b01e-c4fa16d5a9d8"
+        torch = "oi20/oi20-torch-reduce-overhead-cl-cudnn-c3b55807-1a18-4e8f-a2a5-0565f9a86ba7"
+
+        def events(key, framework, compiler):
+            header, *_, end = example()
+            header.update(
+                run_id=key,
+                role="experiment",
+                framework=framework,
+                compiler=compiler,
+                config={"epochs": 30, "precision": "bf16"},
+                epochs=30,
+                dataset={"name": "oi20", "split_counts": {"train": 50000, "validation": 5000}},
+            )
+            settings = dict(kind="config", timestamp=STAMP, mode="raw", model="nf-resnet", batch_size=128)
+            train = dict(kind="metric", timestamp=STAMP, split="train", epoch=1, samples=8, elapsed_s=1, loss=2.5)
+            val = dict(kind="metric", timestamp=STAMP, split="validation", epoch=1, accuracy=0.8)
+            return [header, settings, train, val, end]
+
+        graph = {"name": "ember", "mode": "graph", "version": "0.5.7"}
+        compiled = {"name": "pytorch", "mode": "reduce-overhead+cl+cudnn", "version": "2.15.0"}
+        mojo = {"name": "mojo", "version": "1.3.0"}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(root / ember / "metrics.jsonl", events(ember, graph, mojo))
+            write(root / torch / "metrics.jsonl", events(torch, compiled, None))
+            entries = {e["id"]: e for e in history(root, scan(root))}
+            header = read_run(ember, records(root / ember / "metrics.jsonl"))["header"]
+        for entry in entries.values():
+            self.assertNotIn("issue", entry)
+            self.assertEqual((entry["model"], entry["best"]["value"]), ("nf-resnet", 0.8))
+        self.assertEqual(entries[ember]["baseline"]["id"], torch)
+        self.assertEqual(entries[torch]["framework"], "pytorch compiled+cl+cudnn reduce-overhead")
+        self.assertFalse(header["compiler"]["verified"])
+        self.assertIsNone(header["compiler"]["version"])
+        self.assertEqual(header["compiler"]["package_version"], "1.3.0")
+
+        for field, bad in (
+            ("framework", {**compiled, "mode": "reduce-overhead+fast"}),
+            ("framework", {**compiled, "mode": "graph"}),
+            ("compiler", {"version": "1.3.0"}),
+            ("dataset", {"name": "oi20", "split_counts": {"train": "50000"}}),
+            ("dataset", {"name": "oi20"}),
+        ):
+            rows = events(torch, compiled, None)
+            rows[0][field] = bad
+            self.assertTrue(read_run(torch, {"events": rows, "skipped": 0})["issues"], bad)
+        rows = events(torch, compiled, None)
+        rows[3]["accuracy"] = 80
+        self.assertIn("Invalid accuracy on event 4", read_run(torch, {"events": rows, "skipped": 0})["issues"])
+
     def test_optimizer_check_is_not_a_timed_repetition(self):
         events = example()
         os = {"name": "Ubuntu", "kernel": "6.18", "wsl": True}
