@@ -114,7 +114,8 @@ const job=(id,o)=>({id,by:"nico",title:"Train "+id,repo:"ember",rev:"0123456789a
     job("j0001",{state:"running",started:"2026-12-26T10:05:00Z",title:hostile}),
     job("j0003",{position:2}),job("j0002",{position:1,by:hostile}),
     job("j0004",{after:["j0001"],reason:"waiting for j0001 "+hostile}),
-    job("j0005",{state:"failed",started:"2026-12-26T09:00:00Z",finished:"2026-12-26T09:30:00Z",verdict:hostile})]};
+    job("j0005",{state:"failed",started:"2026-12-26T09:00:00Z",finished:"2026-12-26T09:30:00Z",verdict:hostile}),
+    job("j0006",{state:"blocked",after:["j0005"]})]};
   const jobs=boot("?jobs",()=>reply(list));
   await settle();
   assert.deepEqual(jobs.calls,["/api/jobs"]);
@@ -126,8 +127,9 @@ const job=(id,o)=>({id,by:"nico",title:"Train "+id,repo:"ember",rev:"0123456789a
   assert.ok(html.indexOf('href="/?jobs=j0002"')<html.indexOf('href="/?jobs=j0003"'),"ready jobs follow their rank");
   assert.match(html,/#1/);
   assert.match(html,/Dispatcher stopped/);
-  assert.match(html,/Timing in progress/);
+  assert.match(html,/Timing reservation active/);
   assert.match(html,/Took 30 min/);
+  assert.ok(html.indexOf("Blocked")>html.indexOf("<h2>Recent"));
   assert.match(html,/After <a class="rid" href="\/\?jobs=j0001">/);
   assert.equal(jobs.els.filter.hidden,true);
   assert.equal(jobs.els.pause.hidden,true);
@@ -171,6 +173,7 @@ const job=(id,o)=>({id,by:"nico",title:"Train "+id,repo:"ember",rev:"0123456789a
   assert.equal(vm.runInContext("paused&&timing",timed.page),true);
   assert.equal(timed.els.status.textContent,"Paused for timing");
   assert.match(timed.els.banner.innerHTML,/id="resume"/);
+  assert.match(timed.els.banner.innerHTML,/href="\/\?jobs"/);
   const before=timed.calls.length;
   for(const [tick] of timed.timers)tick();
   await settle();
@@ -178,4 +181,12 @@ const job=(id,o)=>({id,by:"nico",title:"Train "+id,repo:"ember",rev:"0123456789a
   locked=false;timed.els.pause.onclick();await settle();
   assert.equal(vm.runInContext("paused||timing",timed.page),false);
   assert.equal(timed.els.banner.innerHTML,"");
+
+  // The reservation can start after the run list arrives, during baseline lookup.
+  locked=true;
+  const mid=boot("?run=a",url=>url.startsWith("/api/baselines")?reply([],locked?423:200):reply([{id:"a",files:{},splits:["train"]}]));
+  await settle();
+  assert.equal(mid.els.status.textContent,"Paused for timing");
+  locked=false;mid.els.pause.onclick();await settle();
+  assert.equal(mid.calls.filter(u=>u.startsWith("/api/baselines")).length,2);
 })().catch(e=>{console.error(e);process.exitCode=1});

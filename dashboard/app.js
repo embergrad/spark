@@ -34,7 +34,7 @@ const key=items=>'<div class="key">'+items.map(([n,role])=>'<span><i class="k-'+
 const tabs=["Training","GPU","Kernels","Run details","Metrics","Controls"];
 const tabKeys=["","gpu","kernels","details","metrics","controls"];
 const params=()=>new URLSearchParams(location.search);
-// A run opened from a job keeps job=ID in its links until another run is chosen.
+// A run opened from a job keeps job=ID in its links, other runs included, until the general home page.
 const query=()=>{const q=new URLSearchParams();if(jobParam)q.set("job",jobParam);q.set("run",selected);if(tab)q.set("tab",tabKeys[tab]);if(baseParam)q.set("base",baseParam);return q};
 // The Jobs view (?jobs or ?jobs=ID) is a separate page: it never loads /api/runs and never polls.
 const jobsMode=params().has("jobs");
@@ -198,7 +198,7 @@ async function get(path){
 function live(){
  $("status").textContent=timing?"Paused for timing":paused?"Paused":"Live · 3s";$("status").className=paused?"":"on";
  $("pause").textContent=paused?"Resume":"Pause updates";
- $("banner").innerHTML=timing?note('<strong>Paused for timing.</strong> The server reported a timed job, so live and asset updates stopped to keep the measurement undisturbed. <button class="link" id="resume">Resume updates</button>',"info"):"";
+ $("banner").innerHTML=timing?'<div class="empty"><h2>Paused for timing</h2><p>Spark skips run history scans during a timing reservation. Open Jobs to see what’s running, then resume to load your runs when timing ends.</p><a class="btn" href="/?jobs">View jobs</a> <button class="btn primary" id="resume">Resume updates</button></div>':"";
 }
 async function refresh(){
  if(busy)return;
@@ -228,7 +228,7 @@ async function refresh(){
   }
   for(const file of Object.keys(cache))if(!files[file])delete cache[file];
   if(candidates===null&&runs.find(r=>r.id===pick)?.splits?.length){
-   candidates=await get(api("/api/baselines",{run:pick})).catch(()=>[]);
+   candidates=await get(api("/api/baselines",{run:pick})).catch(e=>{if(e.status===423)throw e;return []});
    if(pick!==selected)return;
   }
   const bid=baselineId();
@@ -251,7 +251,7 @@ async function refresh(){
   }
   live();
  }catch(e){
-  // HTTP 423: a timed job holds the GPU. Stop polling until the user resumes.
+  // HTTP 423: stop polling during a timing reservation until the user resumes.
   if(e.status===423){paused=timing=true;live();return}
   $("status").textContent="Reconnecting";$("status").className="";console.error(e)
  }
@@ -701,20 +701,18 @@ function render(){
  if(focus&&$(focus))$(focus).focus();
 }
 // Jobs: a read-only snapshot of the queue from /api/jobs, refreshed only by the Refresh button.
-// Classes: running, ready (queued with a rank), waiting (queued without one) and finished.
-const FINAL_STATES=new Set(["completed","succeeded","success","passed","done","failed","failure","error","timeout","cancelled","canceled","interrupted","aborted","rejected","expired"]);
+// Stages: running, ready (queued with a rank), waiting (queued without one) and finished.
+// The queue class (alpha, sdk, stable, other) is the job's release field.
 const JOB_CLASS={running:"Running",ready:"Ready",waiting:"Waiting",final:"Finished"};
 let jobsData=null,jobsAt=0,jobsError="",jobsMissing=false,jobsBusy=false;
 function jobClass(j){
- const s=String(j.state??"").toLowerCase();
- if(j.finished||FINAL_STATES.has(s))return "final";
- if(s==="running"||j.started&&s!=="queued")return "running";
- return Number.isInteger(j.position)?"ready":"waiting";
+ if(j.state==="queued")return Number.isInteger(j.position)?"ready":"waiting";
+ return j.state==="running"?"running":"final";
 }
 function jobBadge(j,cls=jobClass(j)){
- const s=String(j.state??"unknown"),l=s.toLowerCase();
- const tone=cls==="running"?"info":cls==="ready"?"muted":cls==="waiting"?"warn":/^(completed|succeeded|success|passed|done)$/.test(l)?"ok":/^(failed|failure|error|timeout)$/.test(l)?"bad":"warn";
- const label=cls==="waiting"&&l==="queued"?"Waiting":s.charAt(0).toUpperCase()+s.slice(1);
+ const s=j.state;
+ const tone=cls==="running"?"info":cls==="ready"?"muted":s==="passed"?"ok":s==="failed"?"bad":"warn";
+ const label=cls==="waiting"?"Waiting":s.charAt(0).toUpperCase()+s.slice(1);
  return '<span class="status s-'+tone+'"><i aria-hidden="true">'+GLYPH[tone]+'</i>'+esc(label)+'</span>';
 }
 const span=s=>Number.isFinite(s)&&s>=5400?fmt(s/3600,1)+" h":time(s);
@@ -727,7 +725,7 @@ function jobElapsed(j,cls,now){
  if(!Number.isFinite(s))return "—";
  return (cls==="running"?"Running ":cls==="final"?"Took ":"Queued ")+span(s);
 }
-function jobRank(j,cls,now){return cls==="ready"?"#"+fmt(j.position,0)+" at "+clock(now):JOB_CLASS[cls]}
+function jobRank(j,cls,now){return cls==="ready"?"#"+fmt(j.position,0)+" at "+clock(now):"—"}
 function jobGpu(v){return v===true?"GPU":v===false?"No GPU":v==null||v===""?"—":"GPU "+esc(v)}
 function jobNotes(data,now){
  let out="";
@@ -736,7 +734,7 @@ function jobNotes(data,now){
  if(!data)return out;
  if(data.dispatcher==="stopped")out+=note("<strong>Dispatcher stopped.</strong> Queued jobs stay queued until the dispatcher runs again.",true);
  else if(data.dispatcher!=="running")out+=note("<strong>Dispatcher state unknown.</strong> Ranks and states may be out of date.",true);
- if(data.timed)out+=note("<strong>Timing in progress.</strong> Run pages pause live updates while a timed job runs.","info");
+ if(data.timed)out+=note("<strong>Timing reservation active.</strong> Ordinary run pages stop refreshing until you resume them.","info");
  return out;
 }
 function jobsPage(data,now){
@@ -746,17 +744,17 @@ function jobsPage(data,now){
  const by={running:[],ready:[],waiting:[],final:[]};
  for(const j of list)by[jobClass(j)].push(j);
  by.ready.sort((a,b)=>a.position-b.position);
- const cols=[["Rank",""],["Job",""],["Title · by",""],["Repository · revision",""],["Kind · GPU",""],["State",""],["Elapsed",""],["Reason","reason"]];
+ const cols=[["Rank","rank"],["Job","jid"],["Title · by","who"],["Class","release"],["Repository · revision","repo"],["Kind · GPU","kind"],["State","state"],["Elapsed","elapsed"],["Reason","reason"]];
  const row=(j,cls)=>[
   cls==="ready"?'<b>#'+fmt(j.position,0)+'</b>':'<span class="muted">—</span>',jobLink(j.id),
-  '<span class="jt">'+esc(j.title)+'</span><small>'+esc(j.by)+(j.release?' · release '+esc(j.release):"")+'</small>',
+  '<span class="jt">'+esc(j.title)+'</span><small>'+esc(j.by)+'</small>',esc(j.release||null),
   '<code>'+esc(j.repo)+'</code><small><code title="'+esc(j.rev)+'">'+esc(j.rev==null?null:String(j.rev).slice(0,10))+'</code></small>',
   esc(j.kind)+'<small>'+jobGpu(j.gpu)+'</small>',jobBadge(j,cls),jobElapsed(j,cls,now)+(cls==="final"&&j.finished?'<small>'+stamp(j.finished)+'</small>':""),
-  [j.reason?esc(j.reason):"",j.after?.length?'<small>After '+j.after.map(jobLink).join(", ")+'</small>':"",j.verdict?'<small>Verdict '+esc(j.verdict)+'</small>':""].filter(Boolean).join("")||"—"];
+  [j.reason?esc(j.reason):"",j.after?.length?'<small>After '+j.after.map(jobLink).join(", ")+'</small>':"",j.verdict?'<small>Verdict '+esc(j.verdict)+'</small>':""].join("")];
  const section=(cls,label,sub)=>by[cls].length?panel(title(label+' <span class="count">'+by[cls].length+'</span>',sub?'<small class="muted">'+sub+'</small>':"")+table(cols,by[cls].map(j=>row(j,cls)),"jobs"),"jobsec"):"";
  const counts=Object.entries(by).map(([k,v])=>v.length+" "+(k==="final"?"recent":k)).join(" · ");
  return head+jobNotes(data,now)+(list.length?'<p class="fcount jobcounts">'+counts+'</p>'+
-  section("running","Running")+section("ready","Ready","Dispatch order at "+esc(clock(now))+". Ranks change as jobs start or arrive.")+
+  section("running","Running")+section("ready","Ready","Snapshot at "+esc(clock(now))+". Ranks exclude the running job and follow class (alpha, sdk, stable, other), then job ID.")+
   section("waiting","Waiting","Queued without a rank until the listed reason clears.")+section("final","Recent"):
   empty("No jobs","The queue has no running, queued or recent jobs."));
 }
@@ -768,13 +766,13 @@ function jobPage(id,data,now){
  const cls=jobClass(j),runList=Array.isArray(j.runs)?j.runs:[];
  const attempt=r=>'<a class="rid" href="/?'+esc(new URLSearchParams({job:j.id,run:r}))+'" title="'+esc(r)+'">'+runLabel(String(r))+'</a>';
  const row=(k,v)=>'<dt>'+k+'</dt><dd>'+v+'</dd>';
- return '<div class="runhead"><div class="rh1"><h1>'+esc(j.id)+'</h1>'+jobBadge(j,cls)+'<span class="chip">'+esc(JOB_CLASS[cls])+'</span><span class="grow"></span><button class="btn" id="jobsrefresh">Refresh</button></div>'+
+ return '<div class="runhead"><div class="rh1"><h1>'+esc(j.id)+'</h1>'+jobBadge(j,cls)+'<span class="chip" title="Queue stage">'+esc(JOB_CLASS[cls])+'</span><span class="grow"></span><button class="btn" id="jobsrefresh">Refresh</button></div>'+
   '<p class="jobtitle">'+esc(j.title)+'</p>'+
-  facts([["Submitted by",esc(j.by)],["Kind",esc(j.kind)],["GPU",jobGpu(j.gpu)],["Release",j.release?esc(j.release):""],["Rank",esc(jobRank(j,cls,now))],["Elapsed",esc(jobElapsed(j,cls,now))],["Verdict",j.verdict?esc(j.verdict):""]])+'</div>'+
+  facts([["Submitted by",esc(j.by)],["Kind",esc(j.kind)],["GPU",jobGpu(j.gpu)],["Class",j.release?esc(j.release):""],["Rank",esc(jobRank(j,cls,now))],["Elapsed",esc(jobElapsed(j,cls,now))],["Verdict",j.verdict?esc(j.verdict):""]])+'</div>'+
   jobNotes(data,now)+
-  '<div class="grid2 jobgrid">'+panel(title("Queue")+'<dl>'+row("State",esc(j.state))+row("Class",esc(JOB_CLASS[cls]))+row("Rank",esc(jobRank(j,cls,now)))+row("After",j.after?.length?j.after.map(jobLink).join(", "):"—")+row("Reason",esc(j.reason||null))+row("Submitted",stamp(j.submitted))+row("Started",stamp(j.started))+row("Finished",stamp(j.finished))+'</dl>')+
+  '<div class="grid2 jobgrid">'+panel(title("Queue")+'<dl>'+row("State",esc(j.state))+row("Class",esc(j.release||null))+row("Rank",esc(jobRank(j,cls,now)))+row("After",j.after?.length?j.after.map(jobLink).join(", "):"—")+row("Reason",esc(j.reason||null))+row("Submitted",stamp(j.submitted))+row("Started",stamp(j.started))+row("Finished",stamp(j.finished))+'</dl>')+
   panel(title("Source and results")+'<dl>'+row("Repository",'<code>'+esc(j.repo)+'</code>')+row("Revision",'<code>'+esc(j.rev)+'</code>')+row("Results",j.results?'<code>'+esc(j.results)+'</code>':"—")+row("Verdict",esc(j.verdict||null))+'</dl>')+'</div>'+
-  panel(title("Attempts",'<small class="muted">Runs recorded for this job</small>')+(runList.length?table([["Run",""]],runList.map(r=>[attempt(r)]),"linked"):'<p class="muted">No run directories recorded for this job.</p>'),"provenance");
+  panel(title("Attempts",'<small class="muted">Runs recorded for this job</small>')+(runList.length?table([["Run",""]],runList.map(r=>[attempt(r)]),"linked"):'<p class="muted">'+(data.timed?"Refresh after timing ends to load recorded runs.":"No run directories recorded for this job.")+'</p>'),"provenance");
 }
 function renderJobs(){
  const id=params().get("jobs")||"",focus=document.activeElement?.id;

@@ -189,18 +189,32 @@ strong{font-weight:600}
 /* Jobs: read-only queue snapshot. Hidden top-bar controls must not keep .btn's display. */
 .top [hidden]{display:none}
 #jobsnav[aria-current=page]{background:var(--accent-wash);border-color:var(--accent);color:var(--accent)}
-#banner .notice{margin:0 0 var(--s4)}
+#banner .empty{margin:0 0 var(--s4);background:var(--surface);border-style:solid}
 .jobshead{display:flex;align-items:flex-start;justify-content:space-between;gap:var(--s3);flex-wrap:wrap}
 .jobcounts{margin:var(--s3) 0 0}
 .jobsec{margin-top:var(--s4)}
 .jobsec .ph h2 .count{font-size:var(--t-xs);line-height:16px;padding:0 5px;border-radius:4px;background:var(--sunken);color:var(--ink-2);font-weight:500;vertical-align:middle}
 .jobsec .scroll{max-height:none}
+.jobs{table-layout:fixed;white-space:normal;overflow-wrap:anywhere}
+.jobs th.rank{width:50px}.jobs th.jid{width:70px}.jobs th.release{width:70px}
+.jobs th.repo{width:158px}.jobs th.kind{width:108px}.jobs th.state{width:120px}.jobs th.elapsed{width:144px}
 .jobs td{vertical-align:top}
 .jobs td small{display:block;line-height:16px}
-.jobs .jt{display:block;white-space:normal;min-width:160px;max-width:360px;overflow-wrap:anywhere}
-.jobs td.reason{white-space:normal;min-width:200px;max-width:420px;overflow-wrap:anywhere}
-.jobs td a{display:inline;max-width:none}
+.jobs td.reason:empty:before{content:"—";color:var(--ink-2)}
+.jobs .rid,.jobgrid .rid,.provenance .linked .rid{color:var(--accent)}
 .jobtitle{margin-top:var(--s1);color:var(--ink-2);overflow-wrap:anywhere}
 .jobgrid{margin-top:var(--s4)}
 .jobgrid code{overflow-wrap:anywhere;white-space:normal}
-@media(max-width:600px){.jobs .jt,.jobs td.reason{min-width:140px}}
+@media(max-width:1080px){
+ .jobs,.jobs tbody{display:block}
+ .jobs thead,.jobs td.reason:empty{display:none}
+ .jobs tr{display:grid;grid-template-columns:1fr 1fr minmax(104px,1.1fr);grid-template-areas:"jid rank state" "who who elapsed" "repo kind release" "reason reason reason";gap:6px 8px;padding:10px 0}
+ .jobs tr+tr{border-top:1px solid var(--line)}
+ .jobs td{border:0;padding:0;min-width:0}
+ .jobs .jid{grid-area:jid}.jobs .rank{grid-area:rank}.jobs .rank .muted{display:none}
+ .jobs .who{grid-area:who;font-weight:500}.jobs .who small{font-weight:400}
+ .jobs .repo{grid-area:repo}.jobs .kind{grid-area:kind}.jobs .release{grid-area:release;text-align:right}
+ .jobs .release:before{content:"Class: ";color:var(--ink-2)}
+ .jobs .state{grid-area:state;text-align:right}.jobs .elapsed{grid-area:elapsed;text-align:right}
+ .jobs .reason{grid-area:reason;background:var(--sunken);padding:6px 8px;border-radius:var(--radius)}
+}
