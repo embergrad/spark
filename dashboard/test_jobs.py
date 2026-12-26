@@ -1,5 +1,6 @@
 """Exercise the CLI and dashboard against disposable records, never a live queue."""
 
+import fcntl
 import json
 import os
 import subprocess
@@ -56,27 +57,29 @@ class JobTests(unittest.TestCase):
         self.assertIn("unshared verify.lock", inspect(pc).stderr)
 
     def test_ready_order_and_prerequisites_are_read_only(self):
-        self.write("j0001", "running")
+        self.write("j0001a", "running")
         self.write("j0002", release="stable")
-        self.write("j0003", after=["j0001"])
+        self.write("j0003", after=["j0001a"])
         self.write("j0004", "failed", reason="tree: prepare 'private' failed")
         blocked = self.write("j0005", after=["j0004", "j9999"])
-        self.write("j0006", "passed")
-        self.write("j0007", after=["j0006"])
+        self.write("j0006_0", "passed")
+        self.write("j0007", after=["j0006_0"])
         self.write("j0008")
         self.write("j0009", "failed", reason="command exited 4")
         self.write("j0010", "failed", reason="command exited 4: private")
+        self.write("j0011", "blocked", reason="prerequisite not passed: j0004, j0009b")
         raw = subprocess.check_output([SPARK, "jobs", "--json"], env=self.env)
         self.assertNotIn(b"private", raw)
         self.assertIn(b"command exited 4", raw)
         self.assertIn(b"Worktree setup failed", raw)
+        self.assertIn(b"prerequisite not passed: j0004, j0009b", raw)
         data = json.loads(raw)
         self.assertEqual(data["dispatcher"], "stopped")
         rows = data["jobs"]
         self.assertEqual([(j["id"], j["position"]) for j in rows[:6]], [
-            ("j0001", None), ("j0007", 1), ("j0008", 2), ("j0002", 3),
+            ("j0001a", None), ("j0007", 1), ("j0008", 2), ("j0002", 3),
             ("j0003", None), ("j0005", None)])
-        self.assertIn("j0001", rows[4]["reason"])
+        self.assertEqual(rows[4]["reason"], "Waiting for j0001a")
         self.assertIn("failed", rows[5]["reason"])
         self.assertIn("missing", rows[5]["reason"])
         self.assertEqual(json.loads(blocked.read_text())["state"], "queued")
@@ -108,6 +111,7 @@ class JobTests(unittest.TestCase):
         self.assertEqual(job["runs"], ["release/accepted", "release/rejected"])
         self.assertEqual(get("runs"), [])
         self.assertCountEqual([r["id"] for r in get("runs?job=j0001")], job["runs"])
+
         def check_error(path, status):
             with self.assertRaises(HTTPError) as exc:
                 get(path)
@@ -116,9 +120,20 @@ class JobTests(unittest.TestCase):
 
         for path in ("runs?job=j0002", "jobs?id=../bad", "file?job=j0001&run=release/accepted&file=log.txt"):
             check_error(path, 404)
-        (self.state / "build.paused").touch()
-        check_error("runs", 423)
-        self.assertEqual(get("jobs?id=j0001")["jobs"][0]["runs"], [])
+        marker = self.state / "build.paused"
+        marker.touch()
+        self.assertEqual(get("runs"), [])  # Stopped dispatcher, stale marker.
+        (self.state / "build.lock").touch()
+        for name in ("dispatcher.lock", "build.lock"):
+            with (self.state / name).open() as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                check_error("runs", 423)
+                paused = get("jobs?id=j0001")
+                self.assertTrue(paused["timed"])
+                self.assertEqual(paused["jobs"][0]["runs"], [])
+        self.assertFalse(get("jobs")["timed"])
+        self.assertCountEqual([r["id"] for r in get("runs?job=j0001")], job["runs"])
+        self.assertTrue(marker.exists())
         server.queue_state = None  # Runner's private dashboard.
         self.assertEqual(get("runs"), [])
         check_error("jobs", 503)

@@ -310,7 +310,7 @@ class Handler(BaseHTTPRequestHandler):
                 data = jobs.snapshot(state, scan, params.get("id", [None])[0])
                 self.send(json.dumps(data).encode(), "application/json")
                 return
-            if state and (state / "build.paused").exists():
+            if state and jobs.timing_reserved(state):
                 self.send_error(423, "Timed job in progress")
                 return
             root = self.server.runs

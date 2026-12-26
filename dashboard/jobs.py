@@ -6,12 +6,15 @@ import re
 from pathlib import Path
 
 PRIORITY = ("alpha", "sdk", "stable", "other")
-JOB_ID = re.compile(r"j[0-9]{4,}")
+# Only the backend's numeric IDs count toward the next submission. Imported
+# records can have suffixes and participate in dispatch and dependencies too.
+NUMERIC_ID = re.compile(r"j[0-9]{4,}")
+JOB_ID = re.compile(r"j[0-9]{4}[A-Za-z0-9_]*")
 PUBLIC_REASON = re.compile(
     r"command exited -?[0-9]+|timeout after [0-9]+ min|prepare failed|"
     r"left background processes; they were killed|command modified tracked files|"
     r"dispatcher stopped mid-run|inputs changed: tree is not at the frozen revision and preparation|"
-    r"prerequisite not passed: j[0-9]{4,}(?:, j[0-9]{4,})*"
+    rf"prerequisite not passed: {JOB_ID.pattern}(?:, {JOB_ID.pattern})*"
 )
 
 
@@ -36,25 +39,45 @@ def queue_state():
     return state
 
 
+def exclusive_owner(path):
+    """Inspect the lock without contending with the dispatcher or a worker."""
+    lock = path.stat()
+    key = f"{os.major(lock.st_dev):02x}:{os.minor(lock.st_dev):02x}:{lock.st_ino}"
+    for line in Path("/proc/locks").read_text().splitlines():
+        fields = line.split()
+        if fields[1:4] == ["FLOCK", "ADVISORY", "WRITE"] and fields[5] == key:
+            return Path("/proc") / fields[4]
+    return None
+
+
 def dispatcher(state):
-    """Identify the exclusive owner without contending with dispatcher startup."""
     try:
-        lock = (state / "dispatcher.lock").stat()
-        key = f"{os.major(lock.st_dev):02x}:{os.minor(lock.st_dev):02x}:{lock.st_ino}"
-        for line in Path("/proc/locks").read_text().splitlines():
-            fields = line.split()
-            if fields[1:4] != ["FLOCK", "ADVISORY", "WRITE"] or fields[5] != key:
-                continue
-            proc = Path("/proc") / fields[4]
-            if b"run" not in (proc / "cmdline").read_bytes().split(b"\0"):
-                return "unknown"
-            for pair in (proc / "environ").read_bytes().split(b"\0"):
-                if pair.startswith(b"EMBER_QUEUE_STATE="):
-                    return "running" if state.samefile(os.fsdecode(pair.split(b"=", 1)[1])) else "stopped"
-            return "running" if state.samefile(Path.home() / ".local/state/ember") else "stopped"
-        return "stopped"
+        proc = exclusive_owner(state / "dispatcher.lock")
+        if not proc:
+            return "stopped"
+        if b"run" not in (proc / "cmdline").read_bytes().split(b"\0"):
+            return "unknown"
+        for pair in (proc / "environ").read_bytes().split(b"\0"):
+            if pair.startswith(b"EMBER_QUEUE_STATE="):
+                return "running" if state.samefile(os.fsdecode(pair.split(b"=", 1)[1])) else "stopped"
+        return "running" if state.samefile(Path.home() / ".local/state/ember") else "stopped"
     except OSError:
         return "unknown"
+
+
+def timing_reserved(state, status=None):
+    if not (state / "build.paused").exists():
+        return False
+    if (status or dispatcher(state)) != "stopped":
+        return True
+    # Ignore the stale marker. A surviving worker's exclusive timing lock is
+    # independent evidence of a live measurement, even without a dispatcher.
+    try:
+        return exclusive_owner(state / "build.lock") is not None
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
 
 
 def read_job(state, job_id):
@@ -84,7 +107,8 @@ def run_root(state, job):
 
 def snapshot(state, scan, job_id=None):
     """Mirror next_ready's order, never call it: it also writes blocked records."""
-    timed = (state / "build.paused").exists()
+    status = dispatcher(state)
+    timed = timing_reserved(state, status)
     records = {p.stem: read_job(state, p.stem) for p in (state / "queue").glob("j*.json")
                if JOB_ID.fullmatch(p.stem) and not p.is_symlink()}
     if job_id is not None and job_id not in records:
@@ -135,4 +159,4 @@ def snapshot(state, scan, job_id=None):
                         jobs[0]["verdict"] = data["verdict"]
                 except (OSError, ValueError):
                     pass  # A failed run may leave an incomplete report.
-    return {"dispatcher": dispatcher(state), "timed": timed, "jobs": jobs}
+    return {"dispatcher": status, "timed": timed, "jobs": jobs}

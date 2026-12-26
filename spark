@@ -10,7 +10,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from dashboard.jobs import JOB_ID, PRIORITY, queue_state, snapshot
+from dashboard.jobs import JOB_ID, NUMERIC_ID, PRIORITY, queue_state, snapshot
 from dashboard.serve import scan
 
 
@@ -27,7 +27,7 @@ def submit(state, args):
     # Imported records can leave the backend's ID counter behind. Never repair it
     # here: ID assignment and locking belong to ember-queue alone.
     queue = state / "queue"
-    last = max((int(p.stem[1:]) for p in queue.glob("j*.json") if JOB_ID.fullmatch(p.stem)), default=0)
+    last = max((int(p.stem[1:]) for p in queue.glob("j*.json") if NUMERIC_ID.fullmatch(p.stem)), default=0)
     if last and int((queue / ".counter").read_text()) < last:
         raise ValueError("queue counter behind existing jobs; ask Integration to reconcile it")
     command = ["ember-queue", "submit", "--worktree", str(args.worktree.resolve()),
@@ -46,7 +46,7 @@ def submit(state, args):
     os.umask(0o077)
     receipt = subprocess.check_output(command + args.command, text=True).strip()
     job_id = receipt.partition(" ")[0]
-    if not JOB_ID.fullmatch(job_id):
+    if not NUMERIC_ID.fullmatch(job_id):
         raise ValueError(f"unexpected receipt: {receipt}; check spark jobs before retrying")
     return job_id
 
