@@ -34,8 +34,11 @@ const key=items=>'<div class="key">'+items.map(([n,role])=>'<span><i class="k-'+
 const tabs=["Training","GPU","Kernels","Run details","Metrics","Controls"];
 const tabKeys=["","gpu","kernels","details","metrics","controls"];
 const params=()=>new URLSearchParams(location.search);
-const query=()=>{const q=new URLSearchParams(tab?{run:selected,tab:tabKeys[tab]}:{run:selected});if(baseParam)q.set("base",baseParam);return q};
-let runs=[], selected=params().get("run")||"",tab=Math.max(0,tabKeys.indexOf(params().get("tab"))),baseParam=params().get("base")||"",paused=false,busy=false,cache={},charts=[],step="",device="",epoch="",lastView="";
+// A run opened from a job keeps job=ID in its links until another run is chosen.
+const query=()=>{const q=new URLSearchParams();if(jobParam)q.set("job",jobParam);q.set("run",selected);if(tab)q.set("tab",tabKeys[tab]);if(baseParam)q.set("base",baseParam);return q};
+// The Jobs view (?jobs or ?jobs=ID) is a separate page: it never loads /api/runs and never polls.
+const jobsMode=params().has("jobs");
+let runs=[], selected=params().get("run")||"",tab=Math.max(0,tabKeys.indexOf(params().get("tab"))),baseParam=params().get("base")||"",jobParam=params().get("job")||"",paused=false,timing=false,busy=false,cache={},charts=[],step="",device="",epoch="",lastView="";
 let baseCache={},candidates=null,sort={key:"time",dir:-1},facets={status:"",framework:"",dataset:"",capture:""},openGroups=new Set(),picked=new Set(),expandedOps=new Set();
 const events=name=>cache[name]?.events||[];
 const baseEvents=name=>baseCache[name]?.events||[];
@@ -185,17 +188,24 @@ function basePicker(){
   '</select></label><p class="why">'+(id?'<span class="basename">'+esc(id)+'</span>':"")+esc(reason)+'</p>';
 }
 
+// Requests for a run opened from a job carry job=ID so the server reads that job's root.
+const api=(path,q={})=>{const p=new URLSearchParams(jobParam?{job:jobParam,...q}:q).toString();return path+(p?"?"+p:"")};
 async function get(path){
  const res=await fetch(path,{cache:"no-store"});
- if(!res.ok)throw Error(res.status);
+ if(!res.ok)throw Object.assign(Error(res.status),{status:res.status});
  return res.json();
 }
-function live(){$("status").textContent=paused?"Paused":"Live · 3s";$("status").className=paused?"":"on"}
+function live(){
+ $("status").textContent=timing?"Paused for timing":paused?"Paused":"Live · 3s";$("status").className=paused?"":"on";
+ $("pause").textContent=paused?"Resume":"Pause updates";
+ $("banner").innerHTML=timing?note('<strong>Paused for timing.</strong> The server reported a timed job, so live and asset updates stopped to keep the measurement undisturbed. <button class="link" id="resume">Resume updates</button>',"info"):"";
+}
 async function refresh(){
  if(busy)return;
  busy=true;
  try{
-  const list=await get("/api/runs");
+  const job=jobParam,list=await get(api("/api/runs"));
+  if(job!==jobParam)return;
   const changed=JSON.stringify(list)!==JSON.stringify(runs);
   runs=list;
   if(!selected){
@@ -212,13 +222,13 @@ async function refresh(){
   const pick=selected, files=runs.find(r=>r.id===pick)?.files||{};
   for(const name of Object.keys(files)){
    if(cache[name]?.version===files[name])continue;
-   const data=await get("/api/file?"+new URLSearchParams({run:pick,file:name}));
+   const data=await get(api("/api/file",{run:pick,file:name}));
    if(pick!==selected)return;
    cache[name]={...data,version:files[name]};
   }
   for(const file of Object.keys(cache))if(!files[file])delete cache[file];
   if(candidates===null&&runs.find(r=>r.id===pick)?.splits?.length){
-   candidates=await get("/api/baselines?"+new URLSearchParams({run:pick})).catch(()=>[]);
+   candidates=await get(api("/api/baselines",{run:pick})).catch(()=>[]);
    if(pick!==selected)return;
   }
   const bid=baselineId();
@@ -227,7 +237,7 @@ async function refresh(){
    const bfiles=runs.find(r=>r.id===bid)?.files||{};
    for(const name of ["metrics.jsonl",...(tab===1?["gpu.jsonl","telemetry.jsonl"]:[])]){
     if(!bfiles[name]||baseCache[name]?.version===bfiles[name])continue;
-    const data=await get("/api/file?"+new URLSearchParams({run:bid,file:name}));
+    const data=await get(api("/api/file",{run:bid,file:name}));
     if(pick!==selected||baseCache.id!==bid)return;
     baseCache[name]={...data,version:bfiles[name]};
    }
@@ -240,14 +250,19 @@ async function refresh(){
    $("content").querySelectorAll(".scroll").forEach((el,i)=>{if(scrolls[i])[el.scrollTop,el.scrollLeft]=scrolls[i]});
   }
   live();
- }catch(e){$("status").textContent="Reconnecting";$("status").className="";console.error(e)}
+ }catch(e){
+  // HTTP 423: a timed job holds the GPU. Stop polling until the user resumes.
+  if(e.status===423){paused=timing=true;live();return}
+  $("status").textContent="Reconnecting";$("status").className="";console.error(e)
+ }
  finally{busy=false}
 }
 const load=()=>busy?setTimeout(load,100):refresh();
 function go(run,base=""){
  if(run!==selected){cache={};candidates=null;step=device=epoch="";metricKey=metricSource=metricRecord="";expandedOps.clear()}
  selected=run;baseParam=base;baseCache={};lastView="";
- if(!run)tab=0;
+ // Only the general home page leaves the job; other runs stay in its root.
+ if(!run){tab=0;jobParam=""}
  history.pushState(null,"",run?"?"+query():location.pathname);
  if(run){$("content").innerHTML='<p class="muted">Loading…</p>';$("heading").innerHTML='<div class="runhead"><h1>'+runLabel(run)+'</h1></div>'}
  render();load();
@@ -255,17 +270,20 @@ function go(run,base=""){
 function setTab(i){tab=i;history.replaceState(null,"","?"+query());render();load()}
 addEventListener("popstate",()=>{
  const p=params();cache={};candidates=null;baseCache={};lastView="";
- selected=p.get("run")||"";tab=Math.max(0,tabKeys.indexOf(p.get("tab")));baseParam=p.get("base")||"";
+ selected=p.get("run")||"";tab=Math.max(0,tabKeys.indexOf(p.get("tab")));baseParam=p.get("base")||"";jobParam=p.get("job")||"";
  render();load();
 });
 document.addEventListener("click",e=>{
  const a=e.target.closest("a[data-run],a[data-home]");
- if(a&&!e.metaKey&&!e.ctrlKey&&!e.shiftKey&&e.button===0){e.preventDefault();go(a.dataset.run||"",a.dataset.base||"");return}
+ // Leaving the Jobs view is a full navigation so the Runs page starts its own updates.
+ if(a&&!jobsMode&&!e.metaKey&&!e.ctrlKey&&!e.shiftKey&&e.button===0){e.preventDefault();go(a.dataset.run||"",a.dataset.base||"");return}
  const t=e.target.closest("button");if(!t)return;
  if(t.dataset.sort){sort=sort.key===t.dataset.sort?{key:sort.key,dir:-sort.dir}:{key:t.dataset.sort,dir:["id","framework","dataset","status"].includes(t.dataset.sort)?1:-1};render();document.querySelector('[data-sort="'+t.dataset.sort+'"]')?.focus()}
  else if(t.dataset.group){const g=t.dataset.group;openGroups.has(g)?openGroups.delete(g):openGroups.add(g);render();document.querySelector('.chev[data-group="'+CSS.escape(g)+'"]')?.focus()}
  else if(t.id==="clear"){$("filter").value="";facets={status:"",framework:"",dataset:"",capture:""};render()}
  else if(t.id==="unpick"){picked.clear();render()}
+ else if(t.id==="resume")$("pause").onclick();
+ else if(t.id==="jobsrefresh")loadJobs();
  else if(t.dataset.tab!==undefined&&t.getAttribute("aria-disabled")!=="true")setTab(Number(t.dataset.tab));
  else if(t.dataset.op!==undefined){expandedOps.has(t.dataset.op)?expandedOps.delete(t.dataset.op):expandedOps.add(t.dataset.op);render();document.querySelector('[data-op="'+CSS.escape(t.dataset.op)+'"]')?.focus()}
 });
@@ -278,7 +296,7 @@ document.addEventListener("change",e=>{
  render();$(t.id)?.focus();
 });
 $("filter").oninput=()=>{if(selected){go("");$("filter").focus()}else render()};
-$("pause").onclick=()=>{paused=!paused;$("pause").textContent=paused?"Resume":"Pause updates";live();if(!paused)refresh()};
+$("pause").onclick=()=>{paused=!paused;timing=false;live();if(!paused)refresh()};
 $("theme").onclick=()=>{theme=theme==="light"?"dark":"light";try{localStorage.setItem("spark-theme",theme)}catch{}applyTheme();charts.forEach(plot)};
 
 // ChartPanel: title, a one-line finding, a key and an SVG drawn by plot().
@@ -536,7 +554,7 @@ function provenance(run,raw){
   '<section class="panel provenance">'+title("Hardware")+details(system)+(deviceRows.length?table(["GPU","Name","UUID","VRAM (MiB)"],deviceRows):"")+'</section>';
 }
 function controlsView(entry,linked,metrics){
- const link=id=>'<a title="'+esc(id)+'" aria-label="'+esc(id)+'" href="?'+esc(new URLSearchParams({run:id,tab:"controls"}))+'">'+runLabel(id)+'</a>';
+ const link=id=>'<a title="'+esc(id)+'" aria-label="'+esc(id)+'" href="?'+esc(new URLSearchParams(jobParam?{job:jobParam,run:id,tab:"controls"}:{run:id,tab:"controls"}))+'">'+runLabel(id)+'</a>';
  if(entry?.role==="control"){
   const target=entry.control_for;
   const parent=runs.some(r=>r.id===target)?link(target):esc(target)+" (not found)";
@@ -624,7 +642,8 @@ function render(){
  charts=[];$("tip").hidden=true;
  const focus=document.activeElement?.id;
  const parts=selected.split("/");
- $("crumbs").innerHTML='<a href="/" data-home>Runs</a>'+(selected?parts.map((p,i)=>'<span>/</span>'+(i===parts.length-1?'<b>'+runLabel(p)+'</b>':esc(p))).join(""):"");
+ const job=selected&&jobParam?'<span>/</span><a href="/?jobs">Jobs</a><span>/</span><a href="/?jobs='+encodeURIComponent(jobParam)+'">'+esc(jobParam)+'</a>':"";
+ $("crumbs").innerHTML='<a href="/" data-home>Runs</a>'+job+(selected?parts.map((p,i)=>'<span>/</span>'+(i===parts.length-1?'<b>'+runLabel(p)+'</b>':esc(p))).join(""):"");
  if(!selected){
   document.title="Spark · Runs";
   $("heading").innerHTML="";$("tabs").innerHTML="";$("basepick").innerHTML="";$("tabrow").hidden=true;
@@ -681,12 +700,122 @@ function render(){
  charts.forEach(plot);
  if(focus&&$(focus))$(focus).focus();
 }
+// Jobs: a read-only snapshot of the queue from /api/jobs, refreshed only by the Refresh button.
+// Classes: running, ready (queued with a rank), waiting (queued without one) and finished.
+const FINAL_STATES=new Set(["completed","succeeded","success","passed","done","failed","failure","error","timeout","cancelled","canceled","interrupted","aborted","rejected","expired"]);
+const JOB_CLASS={running:"Running",ready:"Ready",waiting:"Waiting",final:"Finished"};
+let jobsData=null,jobsAt=0,jobsError="",jobsMissing=false,jobsBusy=false;
+function jobClass(j){
+ const s=String(j.state??"").toLowerCase();
+ if(j.finished||FINAL_STATES.has(s))return "final";
+ if(s==="running"||j.started&&s!=="queued")return "running";
+ return Number.isInteger(j.position)?"ready":"waiting";
+}
+function jobBadge(j,cls=jobClass(j)){
+ const s=String(j.state??"unknown"),l=s.toLowerCase();
+ const tone=cls==="running"?"info":cls==="ready"?"muted":cls==="waiting"?"warn":/^(completed|succeeded|success|passed|done)$/.test(l)?"ok":/^(failed|failure|error|timeout)$/.test(l)?"bad":"warn";
+ const label=cls==="waiting"&&l==="queued"?"Waiting":s.charAt(0).toUpperCase()+s.slice(1);
+ return '<span class="status s-'+tone+'"><i aria-hidden="true">'+GLYPH[tone]+'</i>'+esc(label)+'</span>';
+}
+const span=s=>Number.isFinite(s)&&s>=5400?fmt(s/3600,1)+" h":time(s);
+const since=(a,b)=>{const x=Date.parse(a),y=typeof b==="number"?b:Date.parse(b);return Number.isFinite(x)&&Number.isFinite(y)?Math.max(0,(y-x)/1000):NaN};
+const stamp=iso=>iso?'<time datetime="'+esc(iso)+'" title="'+esc(iso)+'">'+esc(when(Date.parse(iso)))+'</time>':"—";
+const jobLink=id=>'<a class="rid" href="/?jobs='+encodeURIComponent(id)+'">'+esc(id)+'</a>';
+const clock=t=>new Date(t).toLocaleTimeString("en-GB");
+function jobElapsed(j,cls,now){
+ const s=cls==="running"?since(j.started,now):cls==="final"?since(j.started,j.finished):since(j.submitted,now);
+ if(!Number.isFinite(s))return "—";
+ return (cls==="running"?"Running ":cls==="final"?"Took ":"Queued ")+span(s);
+}
+function jobRank(j,cls,now){return cls==="ready"?"#"+fmt(j.position,0)+" at "+clock(now):JOB_CLASS[cls]}
+function jobGpu(v){return v===true?"GPU":v===false?"No GPU":v==null||v===""?"—":"GPU "+esc(v)}
+function jobNotes(data,now){
+ let out="";
+ if(jobsError==="HTTP 503")out+=note("<strong>Job queue not configured.</strong> The server has no queue state. Check that EMBER_QUEUE_STATE is set for the Spark server and points to the queue, then choose Refresh.",true);
+ else if(jobsError)out+=note("<strong>Offline.</strong> Spark could not reach the job queue ("+esc(jobsError)+")."+(data?" Showing the snapshot from "+esc(clock(now))+".":""),true);
+ if(!data)return out;
+ if(data.dispatcher==="stopped")out+=note("<strong>Dispatcher stopped.</strong> Queued jobs stay queued until the dispatcher runs again.",true);
+ else if(data.dispatcher!=="running")out+=note("<strong>Dispatcher state unknown.</strong> Ranks and states may be out of date.",true);
+ if(data.timed)out+=note("<strong>Timing in progress.</strong> Run pages pause live updates while a timed job runs.","info");
+ return out;
+}
+function jobsPage(data,now){
+ const list=Array.isArray(data?.jobs)?data.jobs:[];
+ const head='<div class="pagehead jobshead"><div><h1>Jobs</h1><p>'+(data?"Snapshot at "+esc(clock(now))+" · dispatcher "+esc(data.dispatcher??"unknown"):"No snapshot")+'</p></div><button class="btn" id="jobsrefresh">Refresh</button></div>';
+ if(!data)return head+jobNotes(data,now)+(jobsError==="HTTP 503"?"":empty("Job queue unavailable","Check that the local Spark server is running, then choose Refresh."));
+ const by={running:[],ready:[],waiting:[],final:[]};
+ for(const j of list)by[jobClass(j)].push(j);
+ by.ready.sort((a,b)=>a.position-b.position);
+ const cols=[["Rank",""],["Job",""],["Title · by",""],["Repository · revision",""],["Kind · GPU",""],["State",""],["Elapsed",""],["Reason","reason"]];
+ const row=(j,cls)=>[
+  cls==="ready"?'<b>#'+fmt(j.position,0)+'</b>':'<span class="muted">—</span>',jobLink(j.id),
+  '<span class="jt">'+esc(j.title)+'</span><small>'+esc(j.by)+(j.release?' · release '+esc(j.release):"")+'</small>',
+  '<code>'+esc(j.repo)+'</code><small><code title="'+esc(j.rev)+'">'+esc(j.rev==null?null:String(j.rev).slice(0,10))+'</code></small>',
+  esc(j.kind)+'<small>'+jobGpu(j.gpu)+'</small>',jobBadge(j,cls),jobElapsed(j,cls,now)+(cls==="final"&&j.finished?'<small>'+stamp(j.finished)+'</small>':""),
+  [j.reason?esc(j.reason):"",j.after?.length?'<small>After '+j.after.map(jobLink).join(", ")+'</small>':"",j.verdict?'<small>Verdict '+esc(j.verdict)+'</small>':""].filter(Boolean).join("")||"—"];
+ const section=(cls,label,sub)=>by[cls].length?panel(title(label+' <span class="count">'+by[cls].length+'</span>',sub?'<small class="muted">'+sub+'</small>':"")+table(cols,by[cls].map(j=>row(j,cls)),"jobs"),"jobsec"):"";
+ const counts=Object.entries(by).map(([k,v])=>v.length+" "+(k==="final"?"recent":k)).join(" · ");
+ return head+jobNotes(data,now)+(list.length?'<p class="fcount jobcounts">'+counts+'</p>'+
+  section("running","Running")+section("ready","Ready","Dispatch order at "+esc(clock(now))+". Ranks change as jobs start or arrive.")+
+  section("waiting","Waiting","Queued without a rank until the listed reason clears.")+section("final","Recent"):
+  empty("No jobs","The queue has no running, queued or recent jobs."));
+}
+function jobPage(id,data,now){
+ const head='<div class="pagehead jobshead"><div><h1>'+esc(id)+'</h1></div><button class="btn" id="jobsrefresh">Refresh</button></div>';
+ if(jobsMissing)return head+empty("Job not found","The queue has no job with this ID. It may have aged out of the recent list.",'<a href="/?jobs">All jobs</a>');
+ const j=(Array.isArray(data?.jobs)?data.jobs:[]).find(x=>x.id===id);
+ if(!j)return head+jobNotes(data,now)+(data?empty("Job not found","The server answered without this job.",'<a href="/?jobs">All jobs</a>'):jobsError==="HTTP 503"?"":empty("Job unavailable","Choose Refresh when the local server is back."));
+ const cls=jobClass(j),runList=Array.isArray(j.runs)?j.runs:[];
+ const attempt=r=>'<a class="rid" href="/?'+esc(new URLSearchParams({job:j.id,run:r}))+'" title="'+esc(r)+'">'+runLabel(String(r))+'</a>';
+ const row=(k,v)=>'<dt>'+k+'</dt><dd>'+v+'</dd>';
+ return '<div class="runhead"><div class="rh1"><h1>'+esc(j.id)+'</h1>'+jobBadge(j,cls)+'<span class="chip">'+esc(JOB_CLASS[cls])+'</span><span class="grow"></span><button class="btn" id="jobsrefresh">Refresh</button></div>'+
+  '<p class="jobtitle">'+esc(j.title)+'</p>'+
+  facts([["Submitted by",esc(j.by)],["Kind",esc(j.kind)],["GPU",jobGpu(j.gpu)],["Release",j.release?esc(j.release):""],["Rank",esc(jobRank(j,cls,now))],["Elapsed",esc(jobElapsed(j,cls,now))],["Verdict",j.verdict?esc(j.verdict):""]])+'</div>'+
+  jobNotes(data,now)+
+  '<div class="grid2 jobgrid">'+panel(title("Queue")+'<dl>'+row("State",esc(j.state))+row("Class",esc(JOB_CLASS[cls]))+row("Rank",esc(jobRank(j,cls,now)))+row("After",j.after?.length?j.after.map(jobLink).join(", "):"—")+row("Reason",esc(j.reason||null))+row("Submitted",stamp(j.submitted))+row("Started",stamp(j.started))+row("Finished",stamp(j.finished))+'</dl>')+
+  panel(title("Source and results")+'<dl>'+row("Repository",'<code>'+esc(j.repo)+'</code>')+row("Revision",'<code>'+esc(j.rev)+'</code>')+row("Results",j.results?'<code>'+esc(j.results)+'</code>':"—")+row("Verdict",esc(j.verdict||null))+'</dl>')+'</div>'+
+  panel(title("Attempts",'<small class="muted">Runs recorded for this job</small>')+(runList.length?table([["Run",""]],runList.map(r=>[attempt(r)]),"linked"):'<p class="muted">No run directories recorded for this job.</p>'),"provenance");
+}
+function renderJobs(){
+ const id=params().get("jobs")||"",focus=document.activeElement?.id;
+ document.title="Spark · "+(id||"Jobs");
+ $("crumbs").innerHTML='<a href="/">Runs</a><span>/</span>'+(id?'<a href="/?jobs">Jobs</a><span>/</span><b>'+esc(id)+'</b>':'<b>Jobs</b>');
+ $("heading").innerHTML="";$("tabs").innerHTML="";$("basepick").innerHTML="";$("tabrow").hidden=true;$("banner").innerHTML="";
+ $("content").innerHTML=id?jobPage(id,jobsData,jobsAt):jobsPage(jobsData,jobsAt);
+ const d=jobsData?.dispatcher;
+ $("status").textContent=jobsError==="HTTP 503"?"Queue not configured":jobsError?"Offline":jobsMissing?"Not found":d==="running"?"Snapshot "+clock(jobsAt):d==="stopped"?"Dispatcher stopped":"Dispatcher unknown";
+ $("status").className=!jobsError&&d==="running"?"on":"";
+ if(focus&&$(focus))$(focus).focus();
+}
+async function loadJobs(){
+ if(jobsBusy)return;
+ jobsBusy=true;
+ const id=params().get("jobs")||"";
+ $("status").textContent="Loading";$("status").className="";
+ try{
+  const res=await fetch(id?"/api/jobs?"+new URLSearchParams({id}):"/api/jobs",{cache:"no-store"});
+  if(id&&res.status===404){jobsMissing=true;jobsData=null;jobsError=""}
+  else{
+   if(!res.ok)throw Error("HTTP "+res.status);
+   jobsData=await res.json();jobsMissing=false;jobsError="";
+  }
+  jobsAt=Date.now();
+ }catch(e){jobsError=e.message||"network error";console.error(e)}
+ finally{jobsBusy=false}
+ renderJobs();
+}
+
 window.addEventListener("resize",()=>charts.forEach(plot));
-refresh();setInterval(()=>{if(!paused&&!document.hidden)refresh()},3000);
+if(jobsMode){
+ $("filter").hidden=true;$("pause").hidden=true;$("jobsnav").setAttribute?.("aria-current","page");
+ loadJobs();
+}else{
+ refresh();setInterval(()=>{if(!paused&&!document.hidden)refresh()},3000);
+}
 
 // Poll the actual served assets. A live data refresh alone cannot replace
 // JavaScript that a tab loaded before the local server was upgraded.
-if(document.currentScript){
+if(document.currentScript&&!jobsMode){
  let previousAssets;
  async function checkAssets(){
   if(paused||document.hidden)return;

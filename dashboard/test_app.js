@@ -89,3 +89,93 @@ assert.match(explorer,/AP50 \/ Dog/);
 ctx.metricExplorer([{kind:"run",config:{batch:16}}],[]);
 ctx.metricExplorer([{kind:"run",config:{batch:16}},train],[]);
 assert.equal(vm.runInContext("charts.at(-1).series[0][0]",ctx),12500);
+
+// Jobs view, job-scoped runs and the timing pause, each in a fresh page context.
+function boot(search,respond){
+  const els={filter:{value:""},content:{querySelectorAll:()=>[]}},calls=[],timers=[];
+  const page={
+    document:{getElementById:id=>els[id]??={},documentElement:{dataset:{}},addEventListener(){},querySelector(){}},
+    window:{addEventListener(){}},addEventListener(){},localStorage:{getItem:()=>null,setItem(){}},
+    location:{search,pathname:"/"},URLSearchParams,console:{error(){}},
+    history:{pushState(){},replaceState(){}},
+    fetch:async url=>{calls.push(url);return respond(url)},
+    setInterval:(...a)=>timers.push(a),setTimeout(){}
+  };
+  vm.createContext(page);
+  vm.runInContext(fs.readFileSync(path.join(__dirname,"app.js"),"utf8"),page);
+  return {page,els,calls,timers};
+}
+const reply=(body,status=200)=>({ok:status<300,status,json:async()=>body});
+const settle=()=>new Promise(r=>setImmediate(r));
+const hostile='<img src=x onerror="alert(1)">';
+const job=(id,o)=>({id,by:"nico",title:"Train "+id,repo:"ember",rev:"0123456789abcdef",kind:"train",gpu:true,release:null,state:"queued",position:null,after:[],reason:"",submitted:"2026-12-26T10:00:00Z",started:null,finished:null,results:"/tmp/r",runs:[],verdict:null,...o});
+(async()=>{
+  const list={dispatcher:"stopped",timed:true,jobs:[
+    job("j0001",{state:"running",started:"2026-12-26T10:05:00Z",title:hostile}),
+    job("j0003",{position:2}),job("j0002",{position:1,by:hostile}),
+    job("j0004",{after:["j0001"],reason:"waiting for j0001 "+hostile}),
+    job("j0005",{state:"failed",started:"2026-12-26T09:00:00Z",finished:"2026-12-26T09:30:00Z",verdict:hostile})]};
+  const jobs=boot("?jobs",()=>reply(list));
+  await settle();
+  assert.deepEqual(jobs.calls,["/api/jobs"]);
+  assert.equal(jobs.timers.length,0,"Jobs view never polls");
+  const html=jobs.els.content.innerHTML;
+  assert.doesNotMatch(html,/<img/);
+  assert.match(html,/&lt;img src=x onerror=&quot;alert\(1\)&quot;&gt;/);
+  assert.ok(["Running","Ready","Waiting","Recent"].map(s=>html.indexOf("<h2>"+s)).every((v,i,a)=>v>=0&&(!i||v>a[i-1])));
+  assert.ok(html.indexOf('href="/?jobs=j0002"')<html.indexOf('href="/?jobs=j0003"'),"ready jobs follow their rank");
+  assert.match(html,/#1/);
+  assert.match(html,/Dispatcher stopped/);
+  assert.match(html,/Timing in progress/);
+  assert.match(html,/Took 30 min/);
+  assert.match(html,/After <a class="rid" href="\/\?jobs=j0001">/);
+  assert.equal(jobs.els.filter.hidden,true);
+  assert.equal(jobs.els.pause.hidden,true);
+  jobs.page.loadJobs();await settle();
+  assert.equal(jobs.calls.length,2,"Refresh fetches once on demand");
+
+  const detail=boot("?jobs=j0007",()=>reply({dispatcher:"running",timed:false,jobs:[job("j0007",{position:3,runs:["grp/run&1"]})]}));
+  await settle();
+  assert.deepEqual(detail.calls,["/api/jobs?id=j0007"]);
+  assert.match(detail.els.content.innerHTML,/href="\/\?job=j0007&amp;run=grp%2Frun%261"/);
+  assert.match(detail.els.content.innerHTML,/#3 at /);
+  assert.match(detail.els.status.textContent,/^Snapshot/);
+  const missing=boot("?jobs=j9999",()=>reply({},404));
+  await settle();
+  assert.match(missing.els.content.innerHTML,/Job not found/);
+  const unset=boot("?jobs",()=>reply({},503));
+  await settle();
+  assert.match(unset.els.content.innerHTML,/EMBER_QUEUE_STATE/);
+  const offline=boot("?jobs",()=>{throw Error("refused")});
+  await settle();
+  assert.equal(offline.els.status.textContent,"Offline");
+  assert.match(offline.els.content.innerHTML,/Offline/);
+
+  // A run opened from a job sends job= on every request and keeps it in its links.
+  const files={"metrics.jsonl":"1-2"},scoped=boot("?job=j0007&run=grp/a&tab=controls",url=>url.startsWith("/api/runs")?
+    reply([{id:"grp/a",files,splits:["train"]},{id:"grp/c",files,control_for:"grp/a"}]):reply(url.startsWith("/api/file")?{events:[],skipped:0}:[]));
+  await settle();await settle();
+  assert.ok(scoped.calls.length>=3&&scoped.calls.every(u=>/[?&]job=j0007(&|$)/.test(u)),scoped.calls.join());
+  assert.equal(vm.runInContext("query().toString()",scoped.page),"job=j0007&run=grp%2Fa&tab=controls");
+  assert.match(scoped.els.content.innerHTML,/href="\?job=j0007&amp;run=grp%2Fc&amp;tab=controls"/);
+  assert.match(scoped.els.crumbs.innerHTML,/href="\/\?jobs=j0007"/);
+  vm.runInContext('go("grp/c")',scoped.page);
+  assert.equal(vm.runInContext("query().toString()",scoped.page),"job=j0007&run=grp%2Fc&tab=controls");
+  vm.runInContext('go("")',scoped.page);
+  assert.equal(vm.runInContext("jobParam",scoped.page),"");
+
+  // HTTP 423 from the Runs API pauses live and asset updates until the user resumes.
+  let locked=true;
+  const timed=boot("?run=a",()=>locked?reply({},423):reply([]));
+  await settle();
+  assert.equal(vm.runInContext("paused&&timing",timed.page),true);
+  assert.equal(timed.els.status.textContent,"Paused for timing");
+  assert.match(timed.els.banner.innerHTML,/id="resume"/);
+  const before=timed.calls.length;
+  for(const [tick] of timed.timers)tick();
+  await settle();
+  assert.equal(timed.calls.length,before,"no polling while paused for timing");
+  locked=false;timed.els.pause.onclick();await settle();
+  assert.equal(vm.runInContext("paused||timing",timed.page),false);
+  assert.equal(timed.els.banner.innerHTML,"");
+})().catch(e=>{console.error(e);process.exitCode=1});

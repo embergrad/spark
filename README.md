@@ -6,6 +6,52 @@ kernels that ran on the GPU. The basic example
 adds operation labels in the caller. A separate example uses opt-in Ember
 hooks to label kernels automatically within explicit training steps.
 
+## Local job queue
+
+Spark posts to the installed `ember-queue` on Linux/WSL. It never starts a
+dispatcher. Use the **same absolute `EMBER_QUEUE_STATE`** as the dispatcher
+in the submitting shell and the dashboard's environment. Without it, Spark
+won't submit jobs and the dashboard can still display ordinary runs.
+See [WSL startup and handover](wsl/README.md) before enabling anything.
+
+After handover, add the Spark checkout to `PATH` or invoke its `spark`
+executable directly. From the workload checkout, for example:
+
+```sh
+export EMBER_QUEUE_STATE="$HOME/.local/state/ember-pc"
+export PATH="$HOME/dev/spark:$PATH"
+spark submit --title 'Optimizer CPU checks' --kind check --gpu masked \
+  -- 'cd test && uv run python run.py --filter optimizer_state'
+spark jobs
+spark status j0001  # substitute the ID printed by submit
+```
+
+Use `--json` on any command for the same snapshot in a thread. Put options
+before `--`. Submission defaults to the current checkout's committed `HEAD`,
+the current user, `stock-1.3.0`, `alpha`, **timed** and **GPU masked**.
+Use `--by`, `--worktree`, `--rev` and `--toolchain` to specify another
+owner or build. Use `--gpu visible` for GPU work. Submit a whole training
+command or paired benchmark as one timed job so builds cannot overlap it.
+Only trusted local users should submit: the worker runs shell commands as
+its own user. Do not put secrets in job records.
+
+Open **Jobs** (`/?jobs`) for a read-only snapshot. Refresh manually. A stopped
+dispatcher leaves jobs queued. Ready positions exclude the running job and
+follow `alpha`, `sdk`, `stable`, `other`, then job ID. Repeat `--after ID` to
+require multiple successful jobs. A failed, cancelled, interrupted, missing
+or blocked prerequisite blocks its dependent; resubmit it with new prerequisites.
+The list includes the last 15 outcomes. Open `/?jobs=j0001` for an older ID.
+Use `ember-queue log ID` in the same shell to read the log.
+
+Write attempts beneath `"$EMBER_QUEUE_RESULTS/$SPARK_JOB_RUNS"` (default
+`out/runs` inside the job results). For a release runner with `--out
+"$EMBER_QUEUE_RESULTS/api"`, pass `--runs api/runs` to `spark submit`.
+After completion, job details link each direct or grouped run in that folder
+and show the sibling `report.json` verdict separately from the job outcome.
+These links read the original files, without moving them into the global
+history. During a timing reservation, ordinary run pages stop refreshing;
+choose **Resume** afterwards. The runner's own private dashboard stays live.
+
 ## Local dashboard
 
 Run `python3 dashboard/serve.py --runs ~/dev/data/openimages/runs`

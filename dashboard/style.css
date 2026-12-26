@@ -185,3 +185,22 @@ strong{font-weight:600}
  .linked td:last-child{grid-column:1/-1}
 }
 .panel:has(.ktbl) .scroll{max-height:none}
+
+/* Jobs: read-only queue snapshot. Hidden top-bar controls must not keep .btn's display. */
+.top [hidden]{display:none}
+#jobsnav[aria-current=page]{background:var(--accent-wash);border-color:var(--accent);color:var(--accent)}
+#banner .notice{margin:0 0 var(--s4)}
+.jobshead{display:flex;align-items:flex-start;justify-content:space-between;gap:var(--s3);flex-wrap:wrap}
+.jobcounts{margin:var(--s3) 0 0}
+.jobsec{margin-top:var(--s4)}
+.jobsec .ph h2 .count{font-size:var(--t-xs);line-height:16px;padding:0 5px;border-radius:4px;background:var(--sunken);color:var(--ink-2);font-weight:500;vertical-align:middle}
+.jobsec .scroll{max-height:none}
+.jobs td{vertical-align:top}
+.jobs td small{display:block;line-height:16px}
+.jobs .jt{display:block;white-space:normal;min-width:160px;max-width:360px;overflow-wrap:anywhere}
+.jobs td.reason{white-space:normal;min-width:200px;max-width:420px;overflow-wrap:anywhere}
+.jobs td a{display:inline;max-width:none}
+.jobtitle{margin-top:var(--s1);color:var(--ink-2);overflow-wrap:anywhere}
+.jobgrid{margin-top:var(--s4)}
+.jobgrid code{overflow-wrap:anywhere;white-space:normal}
+@media(max-width:600px){.jobs .jt,.jobs td.reason{min-width:140px}}
